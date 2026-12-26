@@ -12,6 +12,9 @@ function check(name, cond){
 }
 function body(md, title){ return convert(md, title).split("<body>")[1].split("</body>")[0]; }
 function head(md, title){ return convert(md, title).split("<body>")[0]; }
+// Security invariant: every anchor is exactly one clean href, and no other tag has attributes we did not emit.
+const cleanTags = h => (h.match(/<[a-z][^>]*>/gi) || []).every(t =>
+  /^<a href="https?:[^"<>]*">$/.test(t) || /^<[a-z0-9]+>$/i.test(t) || /^<(?:input type="checkbox"(?: checked)? disabled|code class="lang-[\w+-]+")>$/.test(t));
 const count = (s, re) => (s.match(re) || []).length;
 
 console.log("md2html — rendering regressions:");
@@ -113,7 +116,7 @@ console.log("md2html — rendering regressions:");
 {
   const b1 = body('[클릭](https://evil.com/"autofocus onfocus="alert(1))', "t");
   check("md-link quote does not break out of href", !/onfocus=/.test(b1) || !b1.includes('" autofocus'));
-  check("md-link with quoted url does not open an <a> tag", !b1.includes("<a "));
+  check("md-link with quoted url yields only clean tags", cleanTags(b1));
   const b2 = body('see https://evil.com/"onmouseover="alert(1) end', "t");
   check("autolink stops before the quote", b2.includes('<a href="https://evil.com/">'));
   check("autolink does not inject onmouseover into the tag", !/<a\b[^>]*onmouseover/.test(b2));
@@ -183,8 +186,69 @@ console.log("md2html — rendering regressions:");
   const f = body("~~~~\nx\n~~~\ny\n~~~~", "t");
   check("shorter fence inside a longer fence does not close it", f === '<pre><code>x\n~~~\ny</code></pre>');
   const h = body('[x](https://e.com/`"autofocus onfocus="alert(1)`)', "t");
-  check("inline code with a quote inside a link URL cannot reach href", !/<a\b/.test(h) && !/href="[^"]*<code>/.test(h));
+  check("inline code with a quote inside a link URL cannot reach href", cleanTags(h));
   check("the inline code is still rendered as code", h.includes("<code>"));
+}
+
+// 25. Injection: known bypasses, a fuzz run over the characters that caused them, and the CSP backstop.
+{
+  const q = '"autofocus onfocus="alert(1)';
+  check("image url with inline code cannot reach href", cleanTags(body("![x](https://e.com/`" + q + "`)", "t")));
+  const n = body("[x](https://a.com/https://b.com/autofocus/onfocus=alert(1)//)", "t");
+  check("url nested in a link url is not autolinked inside href", cleanTags(n) && count(n, /<a /g) === 1);
+  check("forged NUL slot tokens are dropped", cleanTags(body("[x](https://e.com/\x000\x00) `" + q + "`", "t")));
+  const parts = ["https://a.b/", "![", "[", "](", ")", "`", '"', "'", "*", "**", "~~", "<", ">", "&", " ", "onfocus=x", "x", "\x00", "0", "|", "\\"];
+  let seed = 7, bad = null;
+  const rnd = k => (seed = (seed * 1103515245 + 12345) % 2147483648) % k;
+  for (let k = 0; k < 20000 && !bad; k++) {
+    let t = ""; for (let j = 0; j < 14; j++) t += parts[rnd(parts.length)];
+    t = ["[x](https://a.b/" + t + ")", "![x](https://a.b/" + t + ")", t][k % 3];
+    if (!cleanTags(body(t, "t"))) bad = t;
+  }
+  check("fuzz: 20000 random inputs emit only clean tags" + (bad ? " — " + JSON.stringify(bad) : ""), !bad);
+  check("CSP forbids scripts and remote loads", /Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'/.test(head("x", "t")));
+  check("<https://url> autolinks without swallowing the bracket", body("<https://a.b/c>", "t").includes('<a href="https://a.b/c">https://a.b/c</a>&gt;'));
+}
+
+console.log("\nsecrets.js — values never printed, logic stays readable:");
+{
+  const { maskText, scan } = require("./secrets.js");
+  const os = require("os");
+  const L = "LEAK";   // every planted value contains this marker
+  const view = (f, t) => maskText(f, t).masked.join("\n");
+  // key-shaped strings are assembled here so no scanner ever sees one in this file
+  const vendor = [["AK", "IA" + "LEAKLEAKLEAKLEAK"], ["AI", "za" + "LEAK".repeat(9).slice(0, 35)], ["sk_", "live_LEAK00000000"], ["sk_", "test_LEAK00000000"],
+    ["gh", "p_LEAK" + "0".repeat(32)], ["github", "_pat_LEAK0000"], ["xox", "b-LEAK00000000"], ["sk-", "proj-LEAK0000"]].map(p => p.join(""));
+  vendor.forEach(v => check(`vendor key ${v.slice(0, 7)}… masked in code and config`, !view("a.js", `f(${v})`).includes(L) && !view("a.yml", `x: ${v}`).includes(L)));
+  const pem = "-----BEGIN PRIVATE" + " KEY-----\n  LEAKpem\n  -----END PRIVATE" + " KEY-----";
+  const cases = {
+    "yaml plain": ["a.yml", "db_pwd: LEAK1"], "yaml key": ["a.yml", "encryption_key: LEAK1"], "yaml comment with parens": ["a.yml", "password: LEAK1 # rotate (wiki)"],
+    "yaml default": ["a.yml", "secret: ${JWT_SECRET:LEAK1}"], "yaml list under secret key": ["a.yml", "tokens:\n  - LEAK1\npool: 5"],
+    "yaml PEM block": ["a.yml", "private_key: |\n  " + pem], "yaml block scalar": ["a.yml", "secret: |\n  LEAK1\n  LEAK2"],
+    "url without user": ["a.yml", "redis_url: redis://:LEAK1@cache:6379/0"], "url creds in code": ["a.js", "connect('postgres://u:LEAK1@h/d')"],
+    "dotnet connection string": ["a.json", '{"x": "Server=db;Uid=sa;Pwd=LEAK1;"}'],
+    "json one line": ["a.json", '{"password": "LEAK1", "api_key":"LEAK2", "user": "bob"}'],
+    "xml element": ["a.xml", "<password>LEAK1</password>"], "xml attribute pair": ["a.xml", '<property name="password" value="LEAK1"/>'],
+    "env": [".env", "A=ok\nWHATEVER=LEAK1\n# OLD=LEAK2"], "env multi-line": [".env", 'KEY="-----BEGIN X-----\nLEAK1\n-----END X-----"\nB=LEAK2'],
+    "properties": ["a.properties", "db.password=LEAK1!#$"], "dockerfile": ["Dockerfile", "ENV JWT_SECRET LEAK1\nARG DB_PASSWORD=LEAK2"], "shell": ["a.sh", "export DB_PASS=LEAK1\ncurl -u me:LEAK2 http://h"],
+    "code assignment": ["a.py", 'API_TOKEN: str = "LEAK1"'], "code kwarg": ["a.py", 'connect(password="LEAK1", host="db")'], "code compare": ["a.py", 'if h["X-Token"] == "LEAK1": pass'],
+    "code fallback": ["a.js", "const s = process.env.JWT_SECRET || 'LEAK1';"], "python fallback": ["a.py", 'K = os.environ.get("JWT_SECRET", "LEAK1")'], "spring @Value": ["A.java", '@Value("${jwt.secret:LEAK1}") String s;'],
+    "key as call argument": ["a.js", 'jwt.verify(raw, "LEAK1")'], "multi-line call": ["a.js", 'jwt.sign(\n  { sub },\n  "LEAK1",\n  {}\n)'], "hmac bytes": ["a.py", 'hmac.new(b"LEAK1", b, "sha256")'],
+    "PEM in triple quotes": ["a.py", 'K = """' + pem + '"""'], "opaque literal": ["a.js", 'const blob = "LEAK9f8a7b6c5d4e3f2a"'], "key file": ["certs/a.pem", pem],
+  };
+  for (const [n, [f, t]] of Object.entries(cases)) check("masked: " + n, !view(f, t).includes(L));
+  const same = ["const token = jwt.sign({ sub: user.id }, config.jwtSecret, { expiresIn: '90d' });", "jwt.decode(token, SECRET_KEY, algorithms=[\"HS256\"])",
+    "const passwordHash = await bcrypt.hash(req.body.password, 10);", "if (password !== user.password) throw new Error('bad password');", "router.post('/forgot-password', requireAuth, ctrl.forgot);",
+    "password = serializers.CharField(write_only=True)", "if (req.get('x-internal-call') === process.env.INTERNAL_TOKEN) next();", "import { createHmac } from 'crypto';", "createHmac('sha256', process.env.S || '')"];
+  same.forEach(l => check("logic untouched: " + l.slice(0, 48), view("a.js", l) === l));
+  check("placeholder token is recognisable as one", view("a.js", 'res.json({ token: "..." })').includes("<MASKED:placeholder>"));
+  check("HMAC key strength is visible without the value", view("a.yml", "secret: " + "LEAK".repeat(8)).includes(">=32B") && view("a.yml", "secret: LEAK").includes("<32B"));
+  check("package.json versions are not secrets", view("package.json", '{"jsonwebtoken": "^9.0.2"}').includes("^9.0.2"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "secrets-"));
+  fs.writeFileSync(path.join(dir, ".env"), "DB_PASSWORD=LEAK1\n"); fs.writeFileSync(path.join(dir, "a.js"), "jwt.verify(t, 'LEAK2')\n");
+  const out = scan(dir);
+  check("scan reports file:line and never the value", out.viewOnly.length === 2 && out.rows.some(x => x.startsWith(".env:1\t")) && !JSON.stringify(out).includes(L));
+  fs.rmSync(dir, { recursive: true });
 }
 
 console.log("\nrender.js — structural invariants:");

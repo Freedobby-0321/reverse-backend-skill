@@ -1,0 +1,237 @@
+// secrets.js — read source and config without ever printing a secret value.
+//   node secrets.js scan <dir|file>      list probable secrets as file:line + kind (never the value)
+//   node secrets.js view <file> [...]    print files with line numbers and secret values masked
+// In code files only string literals are masked, so auth logic (jwt.sign(...), algorithms, expiry)
+// stays readable. A masked literal keeps a class: placeholder / <32B / >=32B (HMAC key strength).
+// When unsure it masks: a needlessly hidden literal is cheap, a printed secret is not.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+
+const VENDOR = [
+  ["AWS", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
+  ["Google", /\bAIza[0-9A-Za-z_-]{35}/g],
+  ["Google-OAuth", /\bGOCSPX-[0-9A-Za-z_-]{20,}/g],
+  ["Stripe", /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{8,}|\bwhsec_[0-9A-Za-z+/=]{8,}/g],
+  ["GitHub", /\bgh[pousr]_[0-9A-Za-z]{20,}|\bgithub_pat_[0-9A-Za-z_]{8,}/g],
+  ["GitLab", /\bglpat-[0-9A-Za-z_-]{16,}/g],
+  ["Slack", /\bxox[a-z]-[0-9A-Za-z-]{8,}|\bxapp-[0-9A-Za-z-]{8,}|hooks\.slack\.com\/services\/[0-9A-Za-z/]+/g],
+  ["AI-API", /\bsk-[A-Za-z0-9_-]{8,}/g],
+  ["npm", /\bnpm_[0-9A-Za-z]{30,}/g],
+  ["SendGrid", /\bSG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}/g],
+  ["JWT", /\beyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]*/g],
+];
+const NAME = "(?:pass(?!port|ed\\b|es\\b|ing\\b|enger)(?:word|wd|phrase|code)?|pwd|secret|token|credential|dsn|salt|" +
+  "conn(?:ection)?[-_]?str(?:ing)?|(?:api|access|private|signing|encrypt(?:ion)?|master|auth|jwt|hmac|webhook|account|shared)[-_]?key)";
+const NAME_RE = new RegExp(NAME, "i");
+const CONFIG_KEY_RE = new RegExp(NAME + "|[-_.]key$|[a-z]Key$|^key$|auth$", "i");
+const NOT_SECRET_KEY_RE = /(?:primary|foreign|public|partition|sort|cache|routing|row|idempotency)[-_.]?key$/i;
+const CRYPTO_CALL_RE = /\b(?:jwt|jws|jose|JWT)\.\w+\(|createHmac|createSecretKey|createCipher|hmac\.new|HmacSHA|signWith|setSigningKey|verifyWith|SecretKeySpec|SymmetricSecurityKey|hmacShaKeyFor|new \w*(?:Stripe|Client|Credentials)\w*\(|basicAuth|\bauth\s*[:=]\s*[([{]/;
+// The literal right after one of these is a lookup name, not a value.
+const LOOKUP_RE = /(?:environ|getenv|process\.env|ENV|config|header|query|param|body|data|get|Value|fetch|claim|expect)\w*\s*[([]\s*$/i;
+const PLACEHOLDER_RE = /^(?:\.{2,}|x{3,}|\*+|<[^>]*>|(?:your|my|insert|replace)[-_ ].*|.*change[-_]?(?:me|this|it).*|todo|tbd|none|null|test|dev|example|dummy|secret|password|token|default|string|bearer|basic)$/i;
+const SAFE_LITERAL_RE = /^(?:|[HREP]S\d{3}|EdDSA|(?:sha|md)-?\d{1,3}|hex|base64(?:url)?|utf-?8|bcrypt|argon2\w*|bearer ?|basic ?|\d{1,4} ?(?:ms|[smhdwy]|sec|min|hours?|days?)|(?:\/[a-z0-9_:{}.*-]{1,30}){1,8}\/?)$/i;
+const URL_CREDS_RE = /(:\/\/[^:/@\s"'`]*:)([^@\s"'`]+)(@)/g;
+const CONN_PWD_RE = /([;?&"']\s*(?:pwd|password)\s*=\s*)([^;"'\s&]+)/gi;   // inside a connection string or query
+const VERSION_RE = /^[\^~<>=]{0,2}\d+(?:\.\d+){1,3}(?:-[\w.]+)?$/;
+const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/, PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
+
+const KEY_FILE_RE = /(?:^|\/)(?:id_(?:rsa|dsa|ecdsa|ed25519)|[^/]+\.(?:pem|key|p12|pfx|jks|keystore|ppk))$/i;
+const ENV_FILE_RE = /(?:^|\/)\.env(?:\.[^/]*)?$|\.env$/i;
+const CONFIG_FILE_RE = /\.(?:ya?ml|properties|ini|conf|cfg|toml|json|xml|config|tfvars|tf|sh|bash|gradle)$|(?:^|\/)(?:Dockerfile[^/]*|Procfile|Jenkinsfile|\.npmrc|\.pypirc|\.netrc|credentials)$/i;
+const SKIP_DIR = new Set([".git", "node_modules", "vendor", "dist", "build", "target", "out", ".next", ".venv", "venv",
+  "__pycache__", ".gradle", ".idea", "coverage", "reverse-backend-report"]);
+const SKIP_FILE_RE = /\.(?:png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|jar|class|woff2?|ttf|mp4|lock|map|min\.js)$|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|go\.sum)$/i;
+
+function classify(v) {
+  if (PLACEHOLDER_RE.test(v)) return "placeholder";
+  return Buffer.byteLength(v, "utf8") < 32 ? "<32B" : ">=32B";
+}
+const tag = v => `<MASKED:${classify(v)}>`;
+
+// Mask what is secret wherever it appears, regardless of file type or key name.
+function maskAnywhere(line, hit) {
+  for (const [kind, re] of VENDOR) line = line.replace(re, () => { hit(kind, ">=32B"); return `<${kind}-KEY>`; });
+  line = line.replace(URL_CREDS_RE, (m, a, v, z) => /^\$\{?|^<|^%/.test(v) ? m : (hit("URL-credential", classify(v)), a + tag(v) + z));
+  line = line.replace(/(\s-u\s+["']?[\w.@-]+:)([^\s"'$]+)/g, (m, a, v) => (hit("basic-auth-arg", classify(v)), a + tag(v)));
+  return line.replace(CONN_PWD_RE, (m, a, v) => /^[$<{%(]/.test(v)
+    ? m : (hit("connection-password", classify(v)), a + tag(v)));
+}
+
+// A config value: keep ${VAR} references and the fact that a default exists, hide the rest.
+function maskValue(v, hit, kind) {
+  const m = v.match(/^(\s*)(["']?)([\s\S]*?)\2(\s*[,;]?\s*)$/);
+  const [, pre, q, core, post] = m;
+  if (!core || VERSION_RE.test(core) || /^(?:true|false|null|~|\{|\[|\d{1,4})$/i.test(core) || /^<(?:MASKED|[\w-]+-KEY)/.test(core)) return v;
+  if (/^\$\{[^}]*\}$|^\$\w+$|^%\w+%$|^\{\{.*\}\}$/.test(core)) {
+    return pre + q + core.replace(/^(\$\{[\w.]+)(:-?|-)([^}]+)\}$/, (_, a, sep, d) => { hit(kind + "(default)", classify(d)); return `${a}${sep}${tag(d)}}`; }) + q + post;
+  }
+  hit(kind, classify(core));
+  return pre + q + tag(core) + q + post;
+}
+
+function maskConfig(lines, isEnv, onHit) {
+  let block = null;   // {indent}: inside a YAML block scalar / nested map under a secret key
+  let quote = null;   // inside a multi-line quoted value
+  return lines.map((raw, i) => {
+    const hit = (k, c) => onHit(i, k, c);
+    if (quote) { if (raw.includes(quote)) quote = null; return "<MASKED:continued>"; }
+    const indent = raw.match(/^\s*/)[0].length;
+    if (block) {
+      if (!raw.trim()) return raw;
+      if (indent > block.indent || (indent === block.indent && /^\s*- /.test(raw))) {
+        const kv = raw.match(/^(\s*(?:- )?["']?[\w.-]+["']?\s*:\s*)(\S.*)$/);
+        if (kv && !block.scalar) return kv[1] + maskValue(kv[2], hit, "nested-under-secret-key");
+        if (/:\s*$/.test(raw) && !block.scalar) return raw;
+        hit("secret-block", "<32B");
+        return " ".repeat(indent) + "<MASKED:continued>";
+      }
+      block = null;
+    }
+    let line = maskAnywhere(raw, hit);
+    // XML: <password>x</password>, name="password" value="x", password="x"
+    line = line.replace(/(<([\w.:-]+)[^>]*>)([^<]+)(<\/)/g, (m, o, n, v, c) => CONFIG_KEY_RE.test(n) ? o + maskValue(v, hit, "xml-element") + c : m);
+    line = line.replace(/((?:name|key)="([^"]*)"[^>]*?\bvalue=")([^"]*)(")/gi, (m, a, n, v, z) => CONFIG_KEY_RE.test(n) ? a + maskValue(v, hit, "xml-attribute") + z : m);
+    // several "key": "value" pairs may share one line (JSON, inline maps, XML attributes)
+    line = line.replace(/(["']?)([\w.-]+)\1(\s*[:=]\s*)(["'])((?:(?!\4)[^\\]|\\.)*)\4/g, (m, q, k, sep, vq, v) =>
+      CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k) || isEnv ? `${q}${k}${q}${sep}${maskValue(vq + v + vq, hit, "config-value")}` : m);
+    // NAME=value / name: value / ENV NAME value
+    const kv = line.match(/^(\s*(?:#\s*)?(?:- )?(?:export\s+|ENV\s+|ARG\s+|set\s+)?["']?)([\w.\/:@-]*[\w])(["']?\s*(?:[:=]|\s(?=\S))\s*)(.*)$/i);
+    if (kv) {
+      const [, a, k, sep, v] = kv;
+      const assigned = /[:=]/.test(sep) || /\b(?:ENV|ARG)\s+["']?$/i.test(a);
+      if (assigned && (isEnv || (CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k)))) {
+        if (/^\s*$|^[|>][-+\d]*\s*(?:#.*)?$/.test(v)) { if (!isEnv) block = { indent, scalar: /^[|>]/.test(v) }; return a + k + sep + v; }
+        const open = v.match(/^\s*(["'])/);
+        if (open && v.indexOf(open[1], v.indexOf(open[1]) + 1) < 0) { quote = open[1]; hit("multiline-value", ">=32B"); return a + k + sep + "<MASKED:multiline>"; }
+        if (!/<MASKED|-KEY>/.test(v) && !/^[[{]/.test(v)) return a + k + sep + maskValue(v, hit, isEnv ? "env-value" : "config-value");
+      }
+    } else if (isEnv && raw.trim() && !raw.trim().startsWith("#")) { hit("env-continuation", "<32B"); return "<MASKED:continued>"; }
+    return line;
+  });
+}
+
+// Code: replace string literals that could be secrets; identifiers, calls and operators stay.
+const LITERAL_RE = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+function maskCode(lines, onHit) {
+  let callDepth = 0, tripleQ = null;
+  return lines.map((raw, i) => {
+    const hit = (k, c) => onHit(i, k, c);
+    if (tripleQ) { const end = raw.includes(tripleQ); if (end) tripleQ = null; return "<MASKED:continued>"; }
+    let line = maskAnywhere(raw, hit);
+    const triple = line.match(new RegExp(`${NAME}\\w*\\s*[:=]\\s*\\w?("""|''')`, "i"));
+    if (triple && line.split(triple[1]).length === 2) { tripleQ = triple[1]; hit("multiline-value", ">=32B"); return line.slice(0, line.indexOf(triple[1])) + "<MASKED:multiline>"; }
+    const bare = line.replace(LITERAL_RE, m => NAME_RE.test(m) && m.length < 40 ? m : m[0].repeat(2));
+    const crypto = CRYPTO_CALL_RE.test(bare) || callDepth > 0;
+    const named = NAME_RE.test(bare);
+    if (crypto) {
+      const from = callDepth > 0 ? 0 : bare.search(CRYPTO_CALL_RE);
+      const seg = bare.slice(from);
+      callDepth = Math.max(0, callDepth + seg.split("(").length - seg.split(")").length);
+    }
+    return line.replace(LITERAL_RE, (lit, off) => {
+      const v = lit.slice(1, -1), before = line.slice(0, off), after = line.slice(off + lit.length);
+      if (/^<(?:MASKED|[\w-]+-KEY)/.test(v) || SAFE_LITERAL_RE.test(v)) return lit;
+      if (/\b(?:from|import|require\()\s*$/.test(before)) return lit;
+      const isKey = /^\s*:(?!:)/.test(after) && /(?:^|[{,(])\s*$/.test(before);
+      const direct = new RegExp(`${NAME}\\w*["'\`\\])]*\\s*(?::\\s*\\w+\\s*)?(?:=>|={1,3}|!={1,2}|:=?|\\|\\||\\?\\?|\\.equals\\()\\s*(?:\\w{0,2})$`, "i").test(before);
+      const fallback = /(?:\|\||\?\?|\bor)\s*$|(?:environ\.get|getenv|\.get|env|config)\(\s*(?:"[^"]*"|'[^']*')\s*,\s*(?:default\s*=\s*)?$/i.test(before);
+      const mask = kind => { hit(kind, classify(v)); return lit[0] + tag(v) + lit[0]; };
+      const spring = v.match(/^\$\{([\w.-]+):([^}]+)\}$/);
+      if (spring && NAME_RE.test(spring[1])) { hit("hardcoded-fallback", classify(spring[2])); return `${lit[0]}\${${spring[1]}:${tag(spring[2])}}${lit[0]}`; }
+      if (direct && !isKey) return mask("hardcoded-literal");
+      if (isKey || (LOOKUP_RE.test(before) && !fallback)) return lit;
+      if (fallback && named) return mask("hardcoded-fallback");
+      if (crypto && !/\s/.test(v) && v.length >= 4) return mask("crypto-call-literal");
+      // unlabelled but secret-looking: long, no spaces, mixes letters and digits
+      if (v.length >= 16 && !/^[a-z_]\w*(?:\.[a-z_]\w*)+$/.test(v) && !/[\s/{}$%]/.test(v) && /[A-Za-z]/.test(v) && /\d/.test(v)) return mask("opaque-literal");
+      if (named && !/\s/.test(v) && /\d/.test(v) && v.length >= 8 && !/[/{}$%]/.test(v)) return mask("literal-near-secret-name");
+      return lit;
+    });
+  });
+}
+
+function maskText(file, text) {
+  const hits = [];
+  const onHit = (i, kind, cls) => hits.push({ line: i + 1, kind, cls });
+  if (KEY_FILE_RE.test(file)) return { masked: ["<KEY FILE: contents not shown>"], hits: [{ line: 1, kind: "key-file", cls: ">=32B" }] };
+  const src = text.split(/\r?\n/);
+  let inPem = false; const pem = new Set();
+  src.forEach((l, i) => {
+    if (inPem) { pem.add(i); if (PEM_END.test(l)) inPem = false; return; }
+    if (PEM_BEGIN.test(l)) { onHit(i, "private-key", ">=32B"); pem.add(i); inPem = !PEM_END.test(l); }
+  });
+  const input = src.map((l, i) => pem.has(i) ? l.match(/^\s*/)[0] : l);
+  const isEnv = ENV_FILE_RE.test(file);
+  const out = isEnv || CONFIG_FILE_RE.test(file) ? maskConfig(input, isEnv, onHit) : maskCode(input, onHit);
+  pem.forEach(i => { out[i] = src[i].match(/^\s*/)[0] + "<PRIVATE KEY>"; });
+  return { masked: out, hits };
+}
+
+function walk(root) {
+  const own = path.resolve(__dirname, "..");
+  const out = [];
+  (function rec(p) {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) {
+      if (path.resolve(p) === own || (p !== root && SKIP_DIR.has(path.basename(p)))) return;
+      for (const e of fs.readdirSync(p).sort()) rec(path.join(p, e));
+    } else if (st.isFile() && st.size < 2e6 && !SKIP_FILE_RE.test(p)) out.push(p);
+  })(root);
+  return out;
+}
+
+function trackedSet(dir) {
+  try {
+    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    const files = execFileSync("git", ["-C", top, "ls-files", "-z"], { maxBuffer: 1e8 }).toString().split("\0").filter(Boolean);
+    return new Set(files.map(f => fs.realpathSync.native(top) + path.sep + f));
+  } catch { return null; }
+}
+
+function scan(target) {
+  const root = fs.realpathSync.native(path.resolve(target));
+  const isDir = fs.statSync(root).isDirectory();
+  const base = isDir ? root : path.dirname(root);
+  const tracked = trackedSet(base);
+  const rows = [], viewOnly = [];
+  for (const f of walk(root)) {
+    const buf = fs.readFileSync(f);
+    const rel = path.relative(base, f).split(path.sep).join("/");
+    const keyFile = KEY_FILE_RE.test(rel);
+    if (!keyFile && buf.includes(0)) continue;
+    const { hits } = maskText(rel, keyFile ? "" : buf.toString("utf8"));
+    if (!hits.length) continue;
+    viewOnly.push(rel);
+    const git = !tracked ? "git-unknown" : tracked.has(f) ? "TRACKED" : "untracked";
+    const seen = new Set();
+    for (const h of hits) {
+      const id = `${h.line}|${h.kind}`; if (seen.has(id)) continue; seen.add(id);
+      rows.push(`${rel}:${h.line}\t${h.kind}\t${h.cls}\t${git}`);
+    }
+  }
+  return { rows, viewOnly };
+}
+
+module.exports = { maskText, scan };
+
+if (require.main === module) {
+  const [, , cmd, ...args] = process.argv;
+  if (cmd === "scan" && args.length === 1) {
+    const { rows, viewOnly } = scan(args[0]);
+    console.log("location\tkind\tstrength\tgit");
+    rows.forEach(r => console.log(r));
+    console.log(`\n${rows.length} hit(s) in ${viewOnly.length} file(s). Open these files ONLY with: node secrets.js view <file>`);
+  } else if (cmd === "view" && args.length) {
+    for (const f of args) {
+      console.log(`===== ${f}`);
+      const text = KEY_FILE_RE.test(f) ? "" : fs.readFileSync(f, "utf8");
+      maskText(f, text).masked.forEach((l, i) => console.log(`${String(i + 1).padStart(5)}\t${l}`));
+    }
+  } else {
+    console.error("usage: node secrets.js scan <dir|file>\n       node secrets.js view <file> [...]");
+    process.exit(1);
+  }
+}

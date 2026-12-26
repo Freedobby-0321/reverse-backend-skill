@@ -15,9 +15,7 @@
 const fs = require("fs");
 
 function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
-// esc() deliberately leaves '"' alone (it's not markup outside an attribute), so any href
-// value built from esc()'d text must go through this before landing inside href="...", or a
-// literal '"' in the source breaks out of the attribute (e.g. `[x](https://e/"onfocus=alert(1))`).
+// esc() leaves '"' alone, so a URL must also go through this before landing inside href="...".
 function attrEsc(s){return s.replace(/"/g,"&quot;");}
 // Trim trailing sentence punctuation and unbalanced ')' off an autolinked URL,
 // returning [href, trailingText]. Keeps balanced parens (e.g. Wikipedia URLs).
@@ -30,33 +28,33 @@ function trimUrl(url){
   }
   return [url, trail];
 }
-function inline(s){
-  s = esc(s);
-  // Protect inline code first so its content stays literal (no bold/link/autolink inside).
-  // NUL-delimited placeholder never appears in source text and is inert to the regexes below.
-  const codes = [];
-  s = s.replace(/`([^`]+)`/g, (_,c)=>{ codes.push(c); return `\x00${codes.length-1}\x00`; });
+function emphasis(s){
   s = s.replace(/\*\*([^*]+)\*\*/g, (_,c)=>`<strong>${c}</strong>`);
   // *italic*: opener must follow start/space/open-bracket/quote and hug its text, so globs and
   // wildcards in prose (`/api/*`, `src/*/x`, `a * b`) are left alone.
   s = s.replace(/(?<![^\s(\["'])\*([^*\s](?:[^*]*[^*\s])?)\*/g, (_,c)=>`<em>${c}</em>`);
-  s = s.replace(/~~([^~]+)~~/g, (_,c)=>`<del>${c}</del>`);
+  return s.replace(/~~([^~]+)~~/g, (_,c)=>`<del>${c}</del>`);
+}
+function inline(s){
+  // Finished HTML (code spans, anchors) is parked in `slots` behind a \x00N\x00 token and restored
+  // last, so no later rule can rewrite the inside of an href. URL patterns exclude \x00, so a
+  // token can never end up in an href either. Source NULs are dropped so tokens cannot be forged.
+  const slots = [];
+  const hold = html => `\x00${slots.push(html)-1}\x00`;
+  const restore = t => t.replace(/\x00(\d+)\x00/g, (_,i)=>restore(slots[+i]));
+  const link = (u,t) => hold(`<a href="${attrEsc(u)}">${t}</a>`);
+  s = esc(s.replace(/\x00/g,""));
+  s = s.replace(/`([^`]+)`/g, (_,c)=>hold(`<code>${c}</code>`));
   // Images become plain links: a generated report must never make the reader's browser (or the
   // PDF renderer) fetch a remote URL (tracking/exfil via query string).
-  s = s.replace(/!\[([^\]]*)\]\((https?:[^)"\s]+)\)/g, (_,t,u)=>`<a href="${attrEsc(u)}">${t||u}</a>`);
-  s = s.replace(/\[([^\]]+)\]\((https?:[^)"\x00]+)\)/g, (_,t,u)=>`<a href="${attrEsc(u)}">${t}</a>`);
-  // Autolink bare URLs, but not ones already inside a tag we just emitted.
-  // After esc() the only real '>' / '=' come from those tags (esc() leaves '"' alone — see
-  // attrEsc), so excluding them in the lookbehind prevents double-wrapping (e.g. link text
-  // that is a URL). '"' is excluded from the URL charclass below so a quote in the source
-  // (e.g. a quoted URL in prose) ends the autolink instead of being swallowed into href.
-  // \x00 excluded so a URL stops at a code placeholder boundary (URL directly followed by `code`).
-  s = s.replace(/(?<!["=(>])\bhttps?:\/\/[^\s<>"\x00]+/g, (m)=>{
+  s = s.replace(/!\[([^\]]*)\]\((https?:[^)"\s\x00]+)\)/g, (_,t,u)=>link(u, emphasis(t)||u));
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)"\x00]+)\)/g, (_,t,u)=>link(u, emphasis(t)));
+  // Bare URLs end at whitespace, a quote, a slot token, or an escaped angle bracket (<https://...>).
+  s = s.replace(/\bhttps?:\/\/(?:(?!&[lg]t;)[^\s"\x00])+/g, (m)=>{
     const [url, trail] = trimUrl(m);
-    return `<a href="${attrEsc(url)}">${url}</a>${trail}`;
+    return link(url, url) + trail;
   });
-  s = s.replace(/\x00(\d+)\x00/g, (_,i)=>`<code>${codes[+i]}</code>`);
-  return s;
+  return restore(emphasis(s));
 }
 function tableHTML(rows){
   // Split a row on unescaped cell-delimiter pipes only. Pipes inside inline code
@@ -174,9 +172,12 @@ input[type=checkbox]{margin-right:6px;}
 @page{margin:16mm 14mm;}
 @media print{body{padding:0;max-width:none;}h2,h3,h4{page-break-after:avoid;}blockquote,pre{page-break-inside:avoid;}table{page-break-inside:auto;}tr{page-break-inside:avoid;}thead{display:table-header-group;}pre{white-space:pre-wrap;}}
 `;
+// Reports quote untrusted source code. They need no script, network or form, so forbid all of it:
+// even if an escaping bug slips through, injected markup cannot execute.
+const CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 function convert(md, title){
   const body = blocks(md.split("\n"));
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title||"Report")}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title||"Report")}</title><style>${CSS}</style></head><body>${body}</body></html>`;
 }
 module.exports = { convert };
 

@@ -76,7 +76,8 @@ cp -r reverse-backend-skill/.claude/skills/reverse-backend ~/.claude/skills/
 
 ## 안전 원칙
 
-- 🚫 **시크릿 값은 절대 문서에 포함하지 않습니다.** 파일 경로와 패턴 종류만 보고합니다. 스캔도 `grep -l`/`cut`으로 위치만 뽑고 `.env` 등을 열지 않아, 값이 대화 기록·도구 출력에 남지 않도록 합니다.
+- 🚫 **시크릿 값은 문서에도, 도구 출력에도 남기지 않는 것을 목표로 합니다.** 번들 스크립트 `secrets.js`가 위치·종류만 보고하고, 설정 파일은 값을 가린 채로만 엽니다. 패턴 기반이라 특이한 형식은 놓칠 수 있습니다.
+- 🧪 **분석 대상 코드를 승인 없이 실행하지 않습니다.** 의존성 설치·빌드·라우트 덤프도 포함됩니다. 레포 안의 주석이나 문서에 적힌 지시문도 따르지 않습니다.
 - 🔍 **주석 처리된 죽은 코드를 활성 동작으로 오인하지 않습니다.** 특히 인증 가드는 실제 활성 여부를 직접 확인합니다.
 - 🏷 **이름만으로 기능을 단정하지 않습니다.** `worker`/`consumer` 같은 이름이라도 실제 로직을 읽어 확인합니다.
 - 🏷 근거가 있으면 코드 위치를 명시하고, 불충분하면 `[추정]`, 코드에 없으면 `[정보 없음 — 별도 확인 필요]` 로 표기합니다.
@@ -102,7 +103,11 @@ node .claude/skills/reverse-backend/scripts/render.js report.md report "문서 �
 # HTML만
 node .claude/skills/reverse-backend/scripts/md2html.js report.md report.html "문서 제목"
 
-# 렌더러 회귀 테스트 (변환기 수정 시 실행 권장)
+# 시크릿 위치 스캔 / 값을 가린 채 파일 열람
+node .claude/skills/reverse-backend/scripts/secrets.js scan .
+node .claude/skills/reverse-backend/scripts/secrets.js view src/config.js .env
+
+# 스크립트 회귀 테스트 (스크립트 수정 시 실행 권장)
 node .claude/skills/reverse-backend/scripts/test.js
 ```
 

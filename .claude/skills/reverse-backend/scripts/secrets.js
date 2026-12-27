@@ -197,6 +197,27 @@ function maskConfig(lines, isEnv, onHit) {
 
 // Code: replace string literals that could be secrets; identifiers, calls and operators stay.
 const LITERAL_RE = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+// Strings that span lines, which the per-line pass cannot see: template and raw literals, "\\"-continued
+// strings and heredocs, when assigned to a secret name or passed to a crypto call. SQL and markup are kept.
+const SPAN_LEAD = `(?:${NAME}\\w*["'\\])]*\\s*(?::\\s*\\w+\\s*)?(?:=|:=?|\\|\\||\\?\\?)|(?:${CRYPTO_CALL_RE.source})[^;\`]{0,200}?[(,])\\s*(?:String\\.raw|\\$\\(\\s*cat\\s*)?`;
+const SPAN_RES = [
+  new RegExp(`(${SPAN_LEAD}\\s*)(\`)((?:[^\`\\\\]|\\\\[\\s\\S])*\\n(?:[^\`\\\\]|\\\\[\\s\\S])*)(\`)`, "gi"),
+  new RegExp(`(${SPAN_LEAD}\\s*)(["'])((?:(?!\\2)[^\\\\\\n]|\\\\[\\s\\S])*\\\\\\n(?:(?!\\2)[^\\\\\\n]|\\\\[\\s\\S])*)(\\2)`, "gi"),
+  new RegExp(`(${SPAN_LEAD}\\s*)(<<<?[-~]?\\s*["']?(\\w+)["']?[^\\n]*\\n)([\\s\\S]*?)(\\n?[ \\t]*\\3\\b)`, "gi"),
+];
+function maskSpans(text, onHit) {
+  SPAN_RES.forEach((re, k) => {
+    text = text.replace(re, (m, ...g) => {
+      const [lead, open, body, close] = k < 2 ? [g.at(-6), g.at(-5), g.at(-4), g.at(-3)] : [g.at(-7), g.at(-6), g.at(-4), g.at(-3)];
+      const off = g.at(-2);
+      if (!body.trim() || /^\s*(?:select|insert|update|delete|with|create|alter|<|<MASKED)/i.test(body)) return m;
+      onHit(text.slice(0, off + lead.length).split("\n").length - 1, "multiline-value", classify(body.trim()));
+      return lead + open + body.split("\n").map(l => l.trim() ? l.match(/^\s*/)[0] + "<MASKED:continued>" : l).join("\n") + close;
+    });
+  });
+  return text;
+}
+
 const NUMERIC_SECRET_RE = new RegExp(`(^|[^\\w])(\\w*${NAME}\\w*)(["'\\])]*\\s*(?::\\s*\\w+\\s*)?(?:={1,3}|!={1,2}|:=?)\\s*)(\\d{4,})\\b(?!\\s*[*.(])`, "gi");
 function maskCode(lines, onHit) {
   let callDepth = 0, tripleQ = null;
@@ -255,6 +276,7 @@ function maskText(file, text) {
     return { masked: body.split("\n"), hits };
   }
   if (/\.(?:xml|config)$/i.test(file)) body = maskXml(body, onHit);
+  if (!isEnv && !/\.(?:ya?ml|json|xml|properties)$/i.test(file)) body = maskSpans(body, onHit);
   const input = maskCollections(body, file, isConfig, isEnv, onHit).split("\n");
   const out = isConfig ? maskConfig(input, isEnv, onHit) : maskCode(input, onHit);
   pem.forEach(i => { out[i] = src[i].match(/^\s*/)[0] + "<PRIVATE KEY>"; });

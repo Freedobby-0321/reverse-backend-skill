@@ -266,6 +266,16 @@ console.log("\nsecrets.js — values never printed, logic stays readable:");
   }
   const plain = { "netrc one line": [".netrc", "machine h login bob password LEAK1"], "netrc multi-line": ["home/.netrc", "machine h\n  login bob\n  password LEAK1\nmachine i login bob password\n LEAK2"], "pgpass": [".pgpass", "db:5432:app:bob:LEAK1"], "htpasswd": [".htpasswd", "bob:LEAK1"] };
   for (const [k, [f, t]] of Object.entries(plain)) check("credential file: " + k, !view(f, t).includes(L) && view(f, t).includes("bob") && maskText(f, t).hits.length > 0);
+  const spans = { "template literal": ["a.js", "const privateKey = `LEAK1\nLEAK2`;"], "template fallback": ["a.js", "const s = process.env.JWT_SECRET || `LEAK1\nLEAK2`;"], "template in crypto call": ["a.js", "jwt.sign(p, `LEAK1\nLEAK2`)"],
+    "go raw string": ["a.go", "var token = `LEAK1\nLEAK2`"], "continued string": ["a.js", 'const password = "LEAK1\\\nLEAK2";'], "ruby heredoc": ["a.rb", "API_TOKEN = <<~EOS\n  LEAK1\nEOS"], "php heredoc": ["a.php", "$password = <<<EOT\nLEAK1\nEOT;"],
+    "terraform heredoc": ["a.tf", "private_key = <<EOF\nLEAK1\nEOF"], "shell heredoc": ["a.sh", "DB_PASSWORD=$(cat <<EOF\nLEAK1\nEOF\n)"] };
+  for (const [k, [f, t]] of Object.entries(spans)) {
+    const o = view(f, t + '\nname = "bob"');
+    check("multi-line string: " + k, !o.includes(L) && o.includes("bob") && o.split("\n").length === t.split("\n").length + 1);
+  }
+  check("multi-line SQL and markup stay readable", ["const tokenQuery = `\n  SELECT id FROM tokens`;", "const passwordMail = `<p>\n reset</p>`;"].every(t => view("a.js", t) === t));
+  const big = "const x = f(a, b);\n".repeat(20000), t0 = Date.now(); view("a.js", big + "const token = `");
+  check("20000 lines are masked in under 5 seconds", Date.now() - t0 < 5000);
   check("npm auth token masked", !view(".npmrc", "//registry.npmjs.org/:_authToken=LEAK1").includes(L));
   check("xml key names stay readable", view("a.xml", '<add key="ApiKey" value="90210"/>') === '<add key="ApiKey" value="<MASKED:<32B>"/>');
   const j = view("a.json", '{\n "tokens": [\n  "LEAK1"\n ],\n "name": "bob",\n "port": 5432\n}').split("\n");

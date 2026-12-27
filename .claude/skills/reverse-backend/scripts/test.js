@@ -14,7 +14,7 @@ function body(md, title){ return convert(md, title).split("<body>")[1].split("</
 function head(md, title){ return convert(md, title).split("<body>")[0]; }
 // Security invariant: every anchor is exactly one clean href, and no other tag has attributes we did not emit.
 const cleanTags = h => (h.match(/<[a-z][^>]*>/gi) || []).every(t =>
-  /^<a href="https?:[^"<>]*">$/.test(t) || /^<[a-z0-9]+>$/i.test(t) || /^<(?:input type="checkbox"(?: checked)? disabled|code class="lang-[\w+-]+")>$/.test(t));
+  /^<a href="https?:[^"<>]*">$/.test(t) || /^<[a-z0-9]+>$/i.test(t) || /^<(?:ol start="\d+"|input type="checkbox"(?: checked)? disabled|code class="lang-[\w+-]+")>$/.test(t));
 const count = (s, re) => (s.match(re) || []).length;
 
 console.log("md2html — rendering regressions:");
@@ -208,6 +208,21 @@ console.log("md2html — rendering regressions:");
   check("fuzz: 20000 random inputs emit only clean tags" + (bad ? " — " + JSON.stringify(bad) : ""), !bad);
   check("CSP forbids scripts and remote loads", /Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'/.test(head("x", "t")));
   check("<https://url> autolinks without swallowing the bracket", body("<https://a.b/c>", "t").includes('<a href="https://a.b/c">https://a.b/c</a>&gt;'));
+}
+
+// 26. Windows line endings, and code blocks inside list items.
+{
+  const md = "# 제목\n\n---\n\n| A | B |\n|---|---|\n| 1 | `x` |\n\n- a\n  - b\n\n1. 하나\n   ```js\n   let a;\n   ```\n2. 둘\n\n> 인용\n\n```js\nlet a = 1;\n\nlet b;\n```\n\n줄1\n줄2\n";
+  check("CRLF input renders exactly like LF", body(md.replace(/\n/g, "\r\n"), "t") === body(md, "t"));
+  check("CR-only input renders exactly like LF", body(md.replace(/\n/g, "\r"), "t") === body(md, "t"));
+  check("BOM does not hide the first heading", body("\uFEFF# 제목", "t").includes("<h1>제목</h1>"));
+  const l = body("1. 설치\n\n   ```bash\n   npm i\n     deep\n\n   end\n   ```\n\n   설명 문장\n\n2. 실행\n   ```\n   <run>\n   ```\n3. 끝", "t");
+  check("fence in a list stays in its item, list is not split", count(l, /<ol/g) === 1 && count(l, /<li>/g) === 3 && l.includes('<li>설치<pre><code class="lang-bash">npm i\n  deep\n\nend</code></pre><p>설명 문장</p></li>'));
+  check("code in a list is escaped", l.includes("&lt;run&gt;"));
+  check("fence in a nested bullet", body("- a\n  - b\n    ~~~\n    x\n    ~~~\n  - c\n- d", "t").includes("<ul><li>a<ul><li>b<pre><code>x</code></pre></li><li>c</li></ul></li><li>d</li></ul>"));
+  check("numbering resumes after an unindented fence", body("1. a\n\n```\nx\n```\n\n2. b", "t").includes('<ol start="2"><li>b</li></ol>'));
+  check("text after a list still ends it", body("- a\n\n본문", "t").includes("</ul>\n<p>본문</p>"));
+  check("unclosed fence in a list does not lose text", body("1. a\n   ```\n   x\n2. b", "t").includes("2. b"));
 }
 
 console.log("\nsecrets.js — values never printed, logic stays readable:");

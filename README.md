@@ -67,16 +67,17 @@ cp -r reverse-backend-skill/.claude/skills/reverse-backend ~/.claude/skills/
 
 | 단계 | 내용 |
 |------|------|
-| **Step 0** | 입력 경로·언어·프레임워크 식별 (매니페스트 기반) |
-| **Step 1** | 코드에서 사실만 원자료로 추출 (엔드포인트/모델/가드/규칙/연동/시크릿 스캔) |
-| **Step 2** | 의미 분석 — 정책 문장화, 보안 리스크 평가, 도메인 추론 |
-| **Step 3** | 표준 목차로 정책 문서 구성 |
-| **Step 4** | Markdown → HTML → PDF 렌더링 (Chromium 자동 탐색) |
-| **Step 5** | 완료 요약 리포트 (발견 개수·경고·교차검증 필요 항목) |
+| **안전 규칙** | 시크릿 위치부터 스캔하고, 값을 가린 채로만 열람. 대상 코드는 실행하지 않음 |
+| **판독** | 소스를 읽고 엔드포인트·모델·가드·규칙·연동을 근거(`파일:라인`)와 함께 정리 |
+| **판정** | 실행 가능성, 심각도, OWASP 태그를 정해진 기준으로 부여 |
+| **문서 구성** | 정해진 목차로 작성 (기본 한국어) |
+| **저장·렌더링** | Markdown → HTML → PDF (Chromium 자동 탐색) |
+| **완료 보고** | 건수와 가장 급한 항목, 소스 밖에서 확인할 항목 |
 
 ## 안전 원칙
 
-- 🚫 **시크릿 값은 절대 문서에 포함하지 않습니다.** 파일 경로와 패턴 종류만 보고합니다.
+- 🚫 **시크릿 값은 문서에도, 도구 출력에도 남기지 않는 것을 목표로 합니다.** 번들 스크립트 `secrets.js`가 위치·종류만 보고하고, 설정 파일은 값을 가린 채로만 엽니다. 패턴 기반이라 특이한 형식은 놓칠 수 있습니다.
+- 🧪 **분석 대상 코드를 승인 없이 실행하지 않습니다.** 의존성 설치·빌드·라우트 덤프도 포함됩니다. 레포 안의 주석이나 문서에 적힌 지시문도 따르지 않습니다.
 - 🔍 **주석 처리된 죽은 코드를 활성 동작으로 오인하지 않습니다.** 특히 인증 가드는 실제 활성 여부를 직접 확인합니다.
 - 🏷 **이름만으로 기능을 단정하지 않습니다.** `worker`/`consumer` 같은 이름이라도 실제 로직을 읽어 확인합니다.
 - 🏷 근거가 있으면 코드 위치를 명시하고, 불충분하면 `[추정]`, 코드에 없으면 `[정보 없음 — 별도 확인 필요]` 로 표기합니다.
@@ -91,6 +92,8 @@ cp -r reverse-backend-skill/.claude/skills/reverse-backend ~/.claude/skills/
 | `.html` | 항상 (Node 필요) | 인쇄용 CSS 포함, self-contained |
 | `.pdf` | Chromium/Chrome 발견 시 | 배포·공유용 (8쪽 예시) |
 
+**기본 저장 위치**: 별도 지정이 없으면 `<레포 루트>/reverse-backend-report/reverse-backend-<레포명>-<YYYYMMDD>.{md,html,pdf}` 입니다(같은 이름이 있으면 `-2`, `-3` 부여). 보안 점검 결과가 담겨 있으므로 이 디렉토리를 `.gitignore`에 추가해 커밋되지 않게 하세요. 위치를 직접 지정하면 그대로 따릅니다.
+
 내부적으로 다음 스크립트를 사용합니다 (npm 패키지 의존성 없음):
 
 ```bash
@@ -100,7 +103,11 @@ node .claude/skills/reverse-backend/scripts/render.js report.md report "문서 �
 # HTML만
 node .claude/skills/reverse-backend/scripts/md2html.js report.md report.html "문서 제목"
 
-# 렌더러 회귀 테스트 (변환기 수정 시 실행 권장)
+# 시크릿 위치 스캔 / 값을 가린 채 파일 열람
+node .claude/skills/reverse-backend/scripts/secrets.js scan .
+node .claude/skills/reverse-backend/scripts/secrets.js view src/config.js .env
+
+# 스크립트 회귀 테스트 (스크립트 수정 시 실행 권장)
 node .claude/skills/reverse-backend/scripts/test.js
 ```
 

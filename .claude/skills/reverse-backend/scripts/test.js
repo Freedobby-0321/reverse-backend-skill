@@ -241,7 +241,9 @@ console.log("\nsecrets.js — values never printed, logic stays readable:");
     "toml array": ["a.toml", 'tokens = [\n "LEAK1",\n]'], "env json": [".env", 'K=["LEAK1"]'], "bash array": ["a.sh", "API_KEYS=(\n LEAK1\n)"],
     "js array": ["a.js", "const cfg = {\n apiKeys: [\n  'LEAK1',\n ],\n};"], "ts typed array": ["a.ts", 'const tokens: string[] = ["LEAK1"];'], "js Set": ["a.js", 'const tokens = new Set(["LEAK1"]);'],
     "python tuple": ["a.py", 'CREDENTIALS = ("admin", "LEAK1")'], "java array": ["A.java", 'String[] API_KEYS = {"LEAK1"};'], "java List.of": ["A.java", 'List<String> tokens = List.of("LEAK1");'],
-    "template literal over two lines": ["a.js", "const secrets = [`LEAK1\nLEAK2`];"], "unclosed bracket": ["a.json", '{"tokens": ["LEAK1",\n"LEAK2"'],
+    "template literal over two lines": ["a.js", "const secrets = [`LEAK1\nLEAK2`];"], "kubernetes env": ["a.yml", "- name: DB_PASSWORD\n  value: LEAK1"], "kubernetes env inline": ["a.yml", '- { name: DB_PASSWORD, value: "LEAK1" }'], "json name/value pair": ["a.json", '{\n "name": "DB_PASSWORD",\n "value": "LEAK1"\n}'],
+    "terraform default": ["a.tf", 'variable "db_password" {\n default = "LEAK1"\n}'], "setter call": ["A.java", 'ds.setPassword("LEAK1");'],
+    "unclosed bracket": ["a.json", '{"tokens": ["LEAK1",\n"LEAK2"'],
   };
   for (const [n, [f, t]] of Object.entries(cases)) check("masked: " + n, !view(f, t).includes(L));
   const same = ["const token = jwt.sign({ sub: user.id }, config.jwtSecret, { expiresIn: '90d' });", "jwt.decode(token, SECRET_KEY, algorithms=[\"HS256\"])",
@@ -251,6 +253,8 @@ console.log("\nsecrets.js — values never printed, logic stays readable:");
   check("placeholder token is recognisable as one", view("a.js", 'res.json({ token: "..." })').includes("<MASKED:placeholder>"));
   check("HMAC key strength is visible without the value", view("a.yml", "secret: " + "LEAK".repeat(8)).includes(">=32B") && view("a.yml", "secret: LEAK").includes("<32B"));
   check("numeric password is masked, other numbers are not", view("a.json", '{"password": 12345678, "port": 54321}') === '{"password": <MASKED:<32B>, "port": 54321}');
+  check("short numeric secrets are masked", !view(".env", "PASSWORD=1234").includes("1234") && !view("a.yml", "pin_token: 0000").includes("0000") && !view("a.json", '{"password":"1234"}').includes("1234"));
+  check("policy numbers and plain settings stay readable", ["password_min_length: 8", "token_ttl: 3600"].every(t => view("a.yml", t) === t) && view(".env", "PORT=3000") === "PORT=3000" && view("a.yml", "- name: PORT\n  value: 80").includes("80"));
   const j = view("a.json", '{\n "tokens": [\n  "LEAK1"\n ],\n "name": "bob",\n "port": 5432\n}').split("\n");
   check("masking a collection stops at its bracket and keeps line numbers", j.length === 7 && j[4] === ' "name": "bob",' && j[5] === ' "port": 5432');
   check("placeholder also shows key size", view("a.yml", "secret: change-me-" + "x".repeat(30)).includes("<MASKED:placeholder,>=32B>"));

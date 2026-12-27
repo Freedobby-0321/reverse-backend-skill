@@ -27,6 +27,8 @@ const NAME = "(?:pass(?!port|ed\\b|es\\b|ing\\b|enger)(?:word|wd|phrase|code)?|p
 const NAME_RE = new RegExp(NAME, "i");
 const CONFIG_KEY_RE = new RegExp(NAME + "|[-_.]key$|[a-z]Key$|^key$|auth$", "i");
 const NOT_SECRET_KEY_RE = /(?:primary|foreign|public|partition|sort|cache|routing|row|idempotency)[-_.]?key$/i;
+// Policy numbers such as password_min_length or token_ttl belong in the report; a PIN does not.
+const POLICY_KEY_RE = /(?:min|max|len(?:gth)?|ttl|expir\w*|age|timeout|rounds|count|limit|enabled|required|days?|hours?|minutes?|seconds?|secs?|ms|size|attempts|version|port)$/i;
 const CRYPTO_CALL_RE = /\b(?:jwt|jws|jose|JWT)\.\w+\(|createHmac|createSecretKey|createCipher|hmac\.new|HmacSHA|signWith|setSigningKey|verifyWith|SecretKeySpec|SymmetricSecurityKey|hmacShaKeyFor|new \w*(?:Stripe|Client|Credentials)\w*\(|basicAuth|\bauth\s*[:=]\s*[([{]/;
 // The literal right after one of these is a lookup name, not a value.
 const LOOKUP_RE = /(?:environ|getenv|process\.env|ENV|config|header|query|param|body|data|get|Value|fetch|claim|expect)\w*\s*[([]\s*$/i;
@@ -60,10 +62,10 @@ function maskAnywhere(line, hit) {
 }
 
 // A config value: keep ${VAR} references and the fact that a default exists, hide the rest.
-function maskValue(v, hit, kind) {
+function maskValue(v, hit, kind, key = "") {
   const m = v.match(/^(\s*)(["']?)([\s\S]*?)\2(\s*[,;]?\s*)$/);
   const [, pre, q, core, post] = m;
-  if (!core || VERSION_RE.test(core) || /^(?:true|false|null|~|\{|\[|\d{1,4})$/i.test(core) || /^<(?:MASKED|[\w-]+-KEY)/.test(core)) return v;
+  if (!core || VERSION_RE.test(core) || /^(?:true|false|null|~|\{|\[)$/i.test(core) || (/^\d{1,4}$/.test(core) && (POLICY_KEY_RE.test(key) || (kind === "env-value" && !CONFIG_KEY_RE.test(key)))) || /^<(?:MASKED|[\w-]+-KEY)/.test(core)) return v;
   if (/^\$\{[^}]*\}$|^\$\w+$|^%\w+%$|^\{\{.*\}\}$/.test(core)) {
     return pre + q + core.replace(/^(\$\{[\w.]+)(:-?|-)([^}]+)\}$/, (_, a, sep, d) => { hit(kind + "(default)", classify(d)); return `${a}${sep}${tag(d)}}`; }) + q + post;
   }
@@ -98,7 +100,7 @@ function maskCollections(text, file, isConfig, isEnv, onHit) {
       else if (quoted) out += maskValue(s, hit, "secret-collection") + "\n".repeat(s.split("\n").length - 1);
       else if (isConfig && s.trim() && !/^["'`,$]$/.test(s)) {
         const [, key, v] = s.match(/^((?:["\w.-]*\s*[:=]\s*)?)([\s\S]*)$/);
-        out += key + (v ? maskValue(v, hit, "secret-collection") : "");
+        out += key + (v ? maskValue(v, hit, "secret-collection", key.replace(/["\s:=]+$/, "")) : "");
       } else out += s;
       line += s.split("\n").length - 1;
       if (!depth) break;
@@ -113,6 +115,7 @@ function maskCollections(text, file, isConfig, isEnv, onHit) {
 function maskConfig(lines, isEnv, onHit) {
   let block = null;   // {indent}: inside a YAML block scalar / nested map under a secret key
   let quote = null;   // inside a multi-line quoted value
+  let named = false;  // after "name: DB_PASSWORD" (Kubernetes, compose) or variable "db_password" { (Terraform)
   return lines.map((raw, i) => {
     const hit = (k, c) => onHit(i, k, c);
     if (quote) { if (raw.includes(quote)) quote = null; return "<MASKED:continued>"; }
@@ -121,7 +124,7 @@ function maskConfig(lines, isEnv, onHit) {
       if (!raw.trim()) return raw;
       if (indent > block.indent || (indent === block.indent && /^\s*- /.test(raw))) {
         const kv = raw.match(/^(\s*(?:- )?["']?[\w.-]+["']?\s*:\s*)(\S.*)$/);
-        if (kv && !block.scalar) return kv[1] + maskValue(kv[2], hit, "nested-under-secret-key");
+        if (kv && !block.scalar) return kv[1] + maskValue(kv[2], hit, "nested-under-secret-key", kv[1].replace(/["'\s:]+$/, ""));
         if (/:\s*$/.test(raw) && !block.scalar) return raw;
         hit("secret-block", "<32B");
         return " ".repeat(indent) + "<MASKED:continued>";
@@ -129,15 +132,20 @@ function maskConfig(lines, isEnv, onHit) {
       block = null;
     }
     let line = maskAnywhere(raw, hit);
+    const decl = line.match(/^\s*(?:- |[{,]\s*)?["']?(?:name|key)["']?\s*[:=]\s*["']?([\w.-]+)["']?\s*,?\s*$|^\s*variable\s+"([^"]+)"/i);
+    if (decl) named = CONFIG_KEY_RE.test(decl[1] || decl[2]) && !NOT_SECRET_KEY_RE.test(decl[1] || decl[2]);
+    const val = named && line.match(/^(\s*["']?(?:value|default)["']?\s*[:=]\s*)(\S.*)$/i);
+    if (val) { named = false; return val[1] + maskValue(val[2], hit, "named-value"); }
+    line = line.replace(/(\bname["']?\s*:\s*["']?([\w.-]+)["']?\s*,\s*["']?value["']?\s*:\s*)("[^"]*"|'[^']*'|[^,}\s]+)/gi, (m, a, n, v) => CONFIG_KEY_RE.test(n) ? a + maskValue(v, hit, "named-value") : m);
     // XML: <password>x</password>, name="password" value="x", password="x"
     line = line.replace(/(<([\w.:-]+)[^>]*>)([^<]+)(<\/)/g, (m, o, n, v, c) => CONFIG_KEY_RE.test(n) ? o + maskValue(v, hit, "xml-element") + c : m);
     line = line.replace(/((?:name|key)="([^"]*)"[^>]*?\bvalue=")([^"]*)(")/gi, (m, a, n, v, z) => CONFIG_KEY_RE.test(n) ? a + maskValue(v, hit, "xml-attribute") + z : m);
     // several "key": "value" pairs may share one line (JSON, inline maps, XML attributes)
     line = line.replace(/(["']?)([\w.-]+)\1(\s*[:=]\s*)(["'])((?:(?!\4)[^\\]|\\.)*)\4/g, (m, q, k, sep, vq, v) =>
-      CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k) || isEnv ? `${q}${k}${q}${sep}${maskValue(vq + v + vq, hit, "config-value")}` : m);
+      CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k) || isEnv ? `${q}${k}${q}${sep}${maskValue(vq + v + vq, hit, isEnv ? "env-value" : "config-value", k)}` : m);
     // unquoted values that share a line: "password": 12345678, {password: x, user: y}
     line = line.replace(/([{,]\s*|^\s*)(["']?)([\w.-]+)\2(\s*:\s*)([^\s"'[{,}<|>&*!#][^,}\n]*)(?=[,}]|\s*$)/g, (m, a, q, k, sep, v) =>
-      (q || /[{,]/.test(a)) && CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k) ? a + q + k + q + sep + maskValue(v, hit, "config-value") : m);
+      (q || /[{,]/.test(a)) && CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k) ? a + q + k + q + sep + maskValue(v, hit, "config-value", k) : m);
     // NAME=value / name: value / ENV NAME value
     const kv = line.match(/^(\s*(?:#\s*)?(?:- )?(?:export\s+|ENV\s+|ARG\s+|set\s+)?["']?)([\w.\/:@-]*[\w])(["']?\s*(?:[:=]|\s(?=\S))\s*)(.*)$/i);
     if (kv) {
@@ -147,7 +155,7 @@ function maskConfig(lines, isEnv, onHit) {
         if (/^\s*$|^[|>][-+\d]*\s*(?:#.*)?$/.test(v)) { if (!isEnv) block = { indent, scalar: /^[|>]/.test(v) }; return a + k + sep + v; }
         const open = v.match(/^\s*(["'])/);
         if (open && v.indexOf(open[1], v.indexOf(open[1]) + 1) < 0) { quote = open[1]; hit("multiline-value", ">=32B"); return a + k + sep + "<MASKED:multiline>"; }
-        if (!/<MASKED|-KEY>/.test(v) && !/^[[{]/.test(v)) return a + k + sep + maskValue(v, hit, isEnv ? "env-value" : "config-value");
+        if (!/<MASKED|-KEY>/.test(v) && !/^[[{]/.test(v)) return a + k + sep + maskValue(v, hit, isEnv ? "env-value" : "config-value", k);
       }
     } else if (isEnv && raw.trim() && !raw.trim().startsWith("#")) { hit("env-continuation", "<32B"); return "<MASKED:continued>"; }
     return line;
@@ -177,7 +185,7 @@ function maskCode(lines, onHit) {
       if (/^<(?:MASKED|[\w-]+-KEY)/.test(v) || SAFE_LITERAL_RE.test(v)) return lit;
       if (/\b(?:from|import|require\()\s*$/.test(before)) return lit;
       const isKey = /^\s*:(?!:)/.test(after) && /(?:^|[{,(])\s*$/.test(before);
-      const direct = new RegExp(`${NAME}\\w*["'\`\\])]*\\s*(?::\\s*\\w+\\s*)?(?:=>|={1,3}|!={1,2}|:=?|\\|\\||\\?\\?|\\.equals\\()\\s*(?:\\w{0,2})$`, "i").test(before);
+      const direct = new RegExp(`${NAME}\\w*["'\`\\])]*\\s*(?::\\s*\\w+\\s*)?(?:=>|={1,3}|!={1,2}|:=?|\\|\\||\\?\\?|\\.equals\\()\\s*(?:\\w{0,2})$|\\bset\\w*${NAME}\\w*\\(\\s*$`, "i").test(before);
       const fallback = /(?:\|\||\?\?|\bor)\s*$|(?:environ\.get|getenv|\.get|env|config)\(\s*(?:"[^"]*"|'[^']*')\s*,\s*(?:default\s*=\s*)?$/i.test(before);
       const mask = kind => { hit(kind, classify(v)); return lit[0] + tag(v) + lit[0]; };
       const spring = v.match(/^\$\{([\w.-]+):([^}]+)\}$/);

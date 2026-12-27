@@ -235,6 +235,13 @@ console.log("\nsecrets.js — values never printed, logic stays readable:");
     "code fallback": ["a.js", "const s = process.env.JWT_SECRET || 'LEAK1';"], "python fallback": ["a.py", 'K = os.environ.get("JWT_SECRET", "LEAK1")'], "spring @Value": ["A.java", '@Value("${jwt.secret:LEAK1}") String s;'],
     "key as call argument": ["a.js", 'jwt.verify(raw, "LEAK1")'], "multi-line call": ["a.js", 'jwt.sign(\n  { sub },\n  "LEAK1",\n  {}\n)'], "hmac bytes": ["a.py", 'hmac.new(b"LEAK1", b, "sha256")'],
     "PEM in triple quotes": ["a.py", 'K = """' + pem + '"""'], "opaque literal": ["a.js", 'const blob = "LEAK9f8a7b6c5d4e3f2a"'], "key file": ["certs/a.pem", pem],
+    "json array": ["a.json", '{"tokens":["LEAK1","LEAK2"]}'], "json array multi-line": ["a.json", '{\n "tokens": [\n  "LEAK1",\n  "LEAK2"\n ]\n}'],
+    "json nested object": ["a.json", '{"secrets":{"a":"LEAK1","b":["LEAK2"]}}'], "json value on next line": ["a.json", '{\n"password":\n "LEAK1"}'],
+    "yaml flow list": ["a.yml", 'tokens: [LEAK1, "LEAK2"]'], "yaml flow list multi-line": ["a.yml", "tokens: [\n  LEAK1,\n  LEAK2\n]"], "yaml flow map": ["a.yml", "db: {password: LEAK1, user: bob}"],
+    "toml array": ["a.toml", 'tokens = [\n "LEAK1",\n]'], "env json": [".env", 'K=["LEAK1"]'], "bash array": ["a.sh", "API_KEYS=(\n LEAK1\n)"],
+    "js array": ["a.js", "const cfg = {\n apiKeys: [\n  'LEAK1',\n ],\n};"], "ts typed array": ["a.ts", 'const tokens: string[] = ["LEAK1"];'], "js Set": ["a.js", 'const tokens = new Set(["LEAK1"]);'],
+    "python tuple": ["a.py", 'CREDENTIALS = ("admin", "LEAK1")'], "java array": ["A.java", 'String[] API_KEYS = {"LEAK1"};'], "java List.of": ["A.java", 'List<String> tokens = List.of("LEAK1");'],
+    "template literal over two lines": ["a.js", "const secrets = [`LEAK1\nLEAK2`];"], "unclosed bracket": ["a.json", '{"tokens": ["LEAK1",\n"LEAK2"'],
   };
   for (const [n, [f, t]] of Object.entries(cases)) check("masked: " + n, !view(f, t).includes(L));
   const same = ["const token = jwt.sign({ sub: user.id }, config.jwtSecret, { expiresIn: '90d' });", "jwt.decode(token, SECRET_KEY, algorithms=[\"HS256\"])",
@@ -243,6 +250,10 @@ console.log("\nsecrets.js — values never printed, logic stays readable:");
   same.forEach(l => check("logic untouched: " + l.slice(0, 48), view("a.js", l) === l));
   check("placeholder token is recognisable as one", view("a.js", 'res.json({ token: "..." })').includes("<MASKED:placeholder>"));
   check("HMAC key strength is visible without the value", view("a.yml", "secret: " + "LEAK".repeat(8)).includes(">=32B") && view("a.yml", "secret: LEAK").includes("<32B"));
+  check("numeric password is masked, other numbers are not", view("a.json", '{"password": 12345678, "port": 54321}') === '{"password": <MASKED:<32B>, "port": 54321}');
+  const j = view("a.json", '{\n "tokens": [\n  "LEAK1"\n ],\n "name": "bob",\n "port": 5432\n}').split("\n");
+  check("masking a collection stops at its bracket and keeps line numbers", j.length === 7 && j[4] === ' "name": "bob",' && j[5] === ' "port": 5432');
+  check("placeholder also shows key size", view("a.yml", "secret: change-me-" + "x".repeat(30)).includes("<MASKED:placeholder,>=32B>"));
   check("package.json versions are not secrets", view("package.json", '{"jsonwebtoken": "^9.0.2"}').includes("^9.0.2"));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "secrets-"));
   fs.writeFileSync(path.join(dir, ".env"), "DB_PASSWORD=LEAK1\n"); fs.writeFileSync(path.join(dir, "a.js"), "jwt.verify(t, 'LEAK2')\n");

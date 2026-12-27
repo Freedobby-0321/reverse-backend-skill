@@ -45,8 +45,8 @@ const SKIP_DIR = new Set([".git", "node_modules", "vendor", "dist", "build", "ta
 const SKIP_FILE_RE = /\.(?:png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|jar|class|woff2?|ttf|mp4|lock|map|min\.js)$|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|go\.sum)$/i;
 
 function classify(v) {
-  if (PLACEHOLDER_RE.test(v)) return "placeholder";
-  return Buffer.byteLength(v, "utf8") < 32 ? "<32B" : ">=32B";
+  const size = Buffer.byteLength(v, "utf8") < 32 ? "<32B" : ">=32B";
+  return !PLACEHOLDER_RE.test(v) ? size : size === "<32B" ? "placeholder" : "placeholder,>=32B";
 }
 const tag = v => `<MASKED:${classify(v)}>`;
 
@@ -69,6 +69,45 @@ function maskValue(v, hit, kind) {
   }
   hit(kind, classify(core));
   return pre + q + tag(core) + q + post;
+}
+
+// Lists and objects under a secret-named key: mask every scalar until the bracket closes, over
+// however many lines. An unclosed bracket masks to the end of the file, which is the safe direction.
+// Config masks all scalars; code masks only string literals, so identifiers and calls stay readable.
+function maskCollections(text, file, isConfig, isEnv, onHit) {
+  const open = isConfig || /\.py$/.test(file) ? "[[{(]" : "[[{]";
+  const start = isConfig
+    ? new RegExp(`(["']?)([\\w./-]+)\\1\\s*[:=]\\s*(?=${open})`, "g")
+    : new RegExp(`(["']?)(\\w*${NAME}\\w*)\\1\\]?\\s*(?::[\\w<>\\[\\]|. ]{1,40})?[:=]\\s*(?:new\\s+[\\w<>\\[\\]]+\\s*\\(?|\\w+\\()?(?=${open}|\\w+\\.(?:of|asList)\\()`, "gi");
+  const token = /\$\{[^}\n]*\}|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|[[\]{}()]|[^\s,[\]{}()"'`$][^\n,[\]{}()"'`]*|[\s\S]/g;
+  let out = "", pos = 0, m;
+  while ((m = start.exec(text))) {
+    if (isConfig && !isEnv && (!CONFIG_KEY_RE.test(m[2]) || NOT_SECRET_KEY_RE.test(m[2]))) continue;
+    out += text.slice(pos, start.lastIndex);
+    let line = text.slice(0, start.lastIndex).split("\n").length - 1, depth = 0, t;
+    token.lastIndex = start.lastIndex;
+    while ((t = token.exec(text))) {
+      const s = t[0], rest = text.slice(token.lastIndex, token.lastIndex + 40);
+      const hit = (k, c) => onHit(line, (VENDOR.find(([, re]) => s.search(re) >= 0) || [k])[0], c);
+      const quoted = s.length > 1 && /^["'`]/.test(s);
+      if (!depth && /^\w/.test(s)) { out += s; continue; }   // the List.of in front of its bracket
+      if (/^[[{(]$/.test(s)) { depth++; out += s; }
+      else if (/^[\]})]$/.test(s)) { depth--; out += s; }
+      else if (quoted && /^\s*[:=](?![:=])/.test(rest) && !/`/.test(s[0])) out += s;                        // a key
+      else if (quoted && !isConfig && (SAFE_LITERAL_RE.test(s.slice(1, -1)) || LOOKUP_RE.test(out.slice(-60)))) out += s;
+      else if (quoted) out += maskValue(s, hit, "secret-collection") + "\n".repeat(s.split("\n").length - 1);
+      else if (isConfig && s.trim() && !/^["'`,$]$/.test(s)) {
+        const [, key, v] = s.match(/^((?:["\w.-]*\s*[:=]\s*)?)([\s\S]*)$/);
+        out += key + (v ? maskValue(v, hit, "secret-collection") : "");
+      } else out += s;
+      line += s.split("\n").length - 1;
+      if (!depth) break;
+    }
+    pos = t ? token.lastIndex : text.length;
+    start.lastIndex = pos;
+    if (!t) break;
+  }
+  return out + text.slice(pos);
 }
 
 function maskConfig(lines, isEnv, onHit) {
@@ -96,6 +135,9 @@ function maskConfig(lines, isEnv, onHit) {
     // several "key": "value" pairs may share one line (JSON, inline maps, XML attributes)
     line = line.replace(/(["']?)([\w.-]+)\1(\s*[:=]\s*)(["'])((?:(?!\4)[^\\]|\\.)*)\4/g, (m, q, k, sep, vq, v) =>
       CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k) || isEnv ? `${q}${k}${q}${sep}${maskValue(vq + v + vq, hit, "config-value")}` : m);
+    // unquoted values that share a line: "password": 12345678, {password: x, user: y}
+    line = line.replace(/([{,]\s*|^\s*)(["']?)([\w.-]+)\2(\s*:\s*)([^\s"'[{,}<|>&*!#][^,}\n]*)(?=[,}]|\s*$)/g, (m, a, q, k, sep, v) =>
+      (q || /[{,]/.test(a)) && CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k) ? a + q + k + q + sep + maskValue(v, hit, "config-value") : m);
     // NAME=value / name: value / ENV NAME value
     const kv = line.match(/^(\s*(?:#\s*)?(?:- )?(?:export\s+|ENV\s+|ARG\s+|set\s+)?["']?)([\w.\/:@-]*[\w])(["']?\s*(?:[:=]|\s(?=\S))\s*)(.*)$/i);
     if (kv) {
@@ -162,9 +204,9 @@ function maskText(file, text) {
     if (inPem) { pem.add(i); if (PEM_END.test(l)) inPem = false; return; }
     if (PEM_BEGIN.test(l)) { onHit(i, "private-key", ">=32B"); pem.add(i); inPem = !PEM_END.test(l); }
   });
-  const input = src.map((l, i) => pem.has(i) ? l.match(/^\s*/)[0] : l);
-  const isEnv = ENV_FILE_RE.test(file);
-  const out = isEnv || CONFIG_FILE_RE.test(file) ? maskConfig(input, isEnv, onHit) : maskCode(input, onHit);
+  const isEnv = ENV_FILE_RE.test(file), isConfig = isEnv || CONFIG_FILE_RE.test(file);
+  const input = maskCollections(src.map((l, i) => pem.has(i) ? l.match(/^\s*/)[0] : l).join("\n"), file, isConfig, isEnv, onHit).split("\n");
+  const out = isConfig ? maskConfig(input, isEnv, onHit) : maskCode(input, onHit);
   pem.forEach(i => { out[i] = src[i].match(/^\s*/)[0] + "<PRIVATE KEY>"; });
   return { masked: out, hits };
 }

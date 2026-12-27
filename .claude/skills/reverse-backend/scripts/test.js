@@ -264,6 +264,9 @@ console.log("\nsecrets.js — values never printed, logic stays readable:");
     const o = view("a.xml", t + "\n<user>bob</user>");
     check("xml secret: " + k, !o.includes(N) && o.endsWith("<user>bob</user>") && o.split("\n").length === t.split("\n").length + 1);
   }
+  const plain = { "netrc one line": [".netrc", "machine h login bob password LEAK1"], "netrc multi-line": ["home/.netrc", "machine h\n  login bob\n  password LEAK1\nmachine i login bob password\n LEAK2"], "pgpass": [".pgpass", "db:5432:app:bob:LEAK1"], "htpasswd": [".htpasswd", "bob:LEAK1"] };
+  for (const [k, [f, t]] of Object.entries(plain)) check("credential file: " + k, !view(f, t).includes(L) && view(f, t).includes("bob") && maskText(f, t).hits.length > 0);
+  check("npm auth token masked", !view(".npmrc", "//registry.npmjs.org/:_authToken=LEAK1").includes(L));
   check("xml key names stay readable", view("a.xml", '<add key="ApiKey" value="90210"/>') === '<add key="ApiKey" value="<MASKED:<32B>"/>');
   const j = view("a.json", '{\n "tokens": [\n  "LEAK1"\n ],\n "name": "bob",\n "port": 5432\n}').split("\n");
   check("masking a collection stops at its bracket and keeps line numbers", j.length === 7 && j[4] === ' "name": "bob",' && j[5] === ' "port": 5432');

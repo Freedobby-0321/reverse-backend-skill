@@ -41,7 +41,13 @@ const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/, PEM_END = /-----END [A-Z
 
 const KEY_FILE_RE = /(?:^|\/)(?:id_(?:rsa|dsa|ecdsa|ed25519)|[^/]+\.(?:pem|key|p12|pfx|jks|keystore|ppk))$/i;
 const ENV_FILE_RE = /(?:^|\/)\.env(?:\.[^/]*)?$|\.env$/i;
-const CONFIG_FILE_RE = /\.(?:ya?ml|properties|ini|conf|cfg|toml|json|xml|config|tfvars|tf|sh|bash|gradle)$|(?:^|\/)(?:Dockerfile[^/]*|Procfile|Jenkinsfile|\.npmrc|\.pypirc|\.netrc|credentials)$/i;
+const CONFIG_FILE_RE = /\.(?:ya?ml|properties|ini|conf|cfg|toml|json|xml|config|tfvars|tf|sh|bash|gradle)$|(?:^|\/)(?:Dockerfile[^/]*|Procfile|Jenkinsfile|\.npmrc|\.pypirc|credentials)$/i;
+// Formats without a key=value shape: what to keep, then the secret. netrc may split "password" and its value over two lines.
+const PLAIN_FILES = [
+  [/(?:^|\/)[._]netrc$/i, /((?:^|\s)(?:password|account)\s+)("[^"]*"|\S+)/g],
+  [/(?:^|\/)\.?pgpass(?:\.conf)?$/i, /(^[ \t]*[^#\s:](?:\\.|[^:\n])*(?::(?:\\.|[^:\n])*){3}:)([^\n]+)/gm],
+  [/(?:^|\/)\.?htpasswd$/i, /(^[^#\s:][^:\n]*:)([^\n]+)/gm],
+];
 const SKIP_DIR = new Set([".git", "node_modules", "vendor", "dist", "build", "target", "out", ".next", ".venv", "venv",
   "__pycache__", ".gradle", ".idea", "coverage", "reverse-backend-report"]);
 const SKIP_FILE_RE = /\.(?:png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|jar|class|woff2?|ttf|mp4|lock|map|min\.js)$|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|go\.sum)$/i;
@@ -243,6 +249,11 @@ function maskText(file, text) {
   });
   const isEnv = ENV_FILE_RE.test(file), isConfig = isEnv || CONFIG_FILE_RE.test(file);
   let body = src.map((l, i) => pem.has(i) ? l.match(/^\s*/)[0] : l).join("\n");
+  const plain = PLAIN_FILES.find(([re]) => re.test(file));
+  if (plain) {
+    body = body.replace(plain[1], (m, a, v, off) => { onHit(body.slice(0, off + a.length).split("\n").length - 1, "credential-file", classify(v)); return a + tag(v); });
+    return { masked: body.split("\n"), hits };
+  }
   if (/\.(?:xml|config)$/i.test(file)) body = maskXml(body, onHit);
   const input = maskCollections(body, file, isConfig, isEnv, onHit).split("\n");
   const out = isConfig ? maskConfig(input, isEnv, onHit) : maskCode(input, onHit);

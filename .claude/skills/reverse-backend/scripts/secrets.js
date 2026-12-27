@@ -28,7 +28,7 @@ const NAME_RE = new RegExp(NAME, "i");
 const CONFIG_KEY_RE = new RegExp(NAME + "|[-_.]key$|[a-z]Key$|^key$|auth$", "i");
 const NOT_SECRET_KEY_RE = /(?:primary|foreign|public|partition|sort|cache|routing|row|idempotency)[-_.]?key$/i;
 // Policy numbers such as password_min_length or token_ttl belong in the report; a PIN does not.
-const POLICY_KEY_RE = /(?:min|max|len(?:gth)?|ttl|expir\w*|age|timeout|rounds|count|limit|enabled|required|days?|hours?|minutes?|seconds?|secs?|ms|size|attempts|version|port)$/i;
+const POLICY_KEY_RE = /(?:min|max|len(?:gth)?|ttl|expir\w*|age|timeout|rounds|count|limit|enabled|required|days?|hours?|minutes?|seconds?|secs?|ms|size|attempts|version|port|lifetime|duration|interval|window|bytes|bits|cost|rate|status|code|index|id)$/i;
 const CRYPTO_CALL_RE = /\b(?:jwt|jws|jose|JWT)\.\w+\(|createHmac|createSecretKey|createCipher|hmac\.new|HmacSHA|signWith|setSigningKey|verifyWith|SecretKeySpec|SymmetricSecurityKey|hmacShaKeyFor|new \w*(?:Stripe|Client|Credentials)\w*\(|basicAuth|\bauth\s*[:=]\s*[([{]/;
 // The literal right after one of these is a lookup name, not a value.
 const LOOKUP_RE = /(?:environ|getenv|process\.env|ENV|config|header|query|param|body|data|get|Value|fetch|claim|expect)\w*\s*[([]\s*$/i;
@@ -112,6 +112,32 @@ function maskCollections(text, file, isConfig, isEnv, onHit) {
   return out + text.slice(pos);
 }
 
+// XML spreads one secret over several lines: element bodies, CDATA, <property name="password"><value>..., split attributes.
+function maskXml(text, onHit) {
+  const lineOf = i => text.slice(0, i).split("\n").length - 1;
+  const secret = n => n && CONFIG_KEY_RE.test(n) && !NOT_SECRET_KEY_RE.test(n);
+  const open = /<([\w.:-]+)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/g;
+  let out = "", pos = 0, m;
+  while ((m = open.exec(text))) {
+    const name = (m[2].match(/\b(?:name|key)\s*=\s*["']([^"']*)/i) || [])[1];
+    if (!secret(m[1]) && !secret(name)) continue;
+    const hit = off => (k, c) => onHit(lineOf(m.index + off), k, c);
+    const tagText = m[0].replace(/(\bvalue\s*=\s*)("[^"]*"|'[^']*')/i, (x, a, v, off) => a + maskValue(v, hit(off), "xml-attribute"));
+    out += text.slice(pos, m.index) + tagText;
+    pos = open.lastIndex;
+    const end = m[3] ? -1 : text.indexOf(`</${m[1]}`, pos);
+    if (end < 0) continue;
+    const from = pos;
+    out += text.slice(pos, end).replace(/<!\[CDATA\[([\s\S]*?)\]\]>|<[^>]*>|[^<]+/g, (x, cdata, off) => {
+      if (cdata === undefined && x[0] === "<") return x;
+      return (cdata ?? x).split("\n").map((l, i) => l.trim()
+        ? maskValue(l, (k, c) => onHit(lineOf(from + off) + i, k, c), "xml-element") : l).join("\n");
+    });
+    pos = open.lastIndex = end;
+  }
+  return out + text.slice(pos);
+}
+
 function maskConfig(lines, isEnv, onHit) {
   let block = null;   // {indent}: inside a YAML block scalar / nested map under a secret key
   let quote = null;   // inside a multi-line quoted value
@@ -141,7 +167,8 @@ function maskConfig(lines, isEnv, onHit) {
     line = line.replace(/(<([\w.:-]+)[^>]*>)([^<]+)(<\/)/g, (m, o, n, v, c) => CONFIG_KEY_RE.test(n) ? o + maskValue(v, hit, "xml-element") + c : m);
     line = line.replace(/((?:name|key)="([^"]*)"[^>]*?\bvalue=")([^"]*)(")/gi, (m, a, n, v, z) => CONFIG_KEY_RE.test(n) ? a + maskValue(v, hit, "xml-attribute") + z : m);
     // several "key": "value" pairs may share one line (JSON, inline maps, XML attributes)
-    line = line.replace(/(["']?)([\w.-]+)\1(\s*[:=]\s*)(["'])((?:(?!\4)[^\\]|\\.)*)\4/g, (m, q, k, sep, vq, v) =>
+    line = line.replace(/(["']?)([\w.-]+)\1(\s*[:=]\s*)(["'])((?:(?!\4)[^\\]|\\.)*)\4/g, (m, q, k, sep, vq, v, off) =>
+      /^key$/i.test(k) && /<[^>]*$/.test(line.slice(0, off)) && /\bvalue\s*=/.test(line.slice(off)) ? m :   // XML: the name, not the secret
       CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k) || isEnv ? `${q}${k}${q}${sep}${maskValue(vq + v + vq, hit, isEnv ? "env-value" : "config-value", k)}` : m);
     // unquoted values that share a line: "password": 12345678, {password: x, user: y}
     line = line.replace(/([{,]\s*|^\s*)(["']?)([\w.-]+)\2(\s*:\s*)([^\s"'[{,}<|>&*!#][^,}\n]*)(?=[,}]|\s*$)/g, (m, a, q, k, sep, v) =>
@@ -164,6 +191,7 @@ function maskConfig(lines, isEnv, onHit) {
 
 // Code: replace string literals that could be secrets; identifiers, calls and operators stay.
 const LITERAL_RE = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+const NUMERIC_SECRET_RE = new RegExp(`(^|[^\\w])(\\w*${NAME}\\w*)(["'\\])]*\\s*(?::\\s*\\w+\\s*)?(?:={1,3}|!={1,2}|:=?)\\s*)(\\d{4,})\\b(?!\\s*[*.(])`, "gi");
 function maskCode(lines, onHit) {
   let callDepth = 0, tripleQ = null;
   return lines.map((raw, i) => {
@@ -172,6 +200,7 @@ function maskCode(lines, onHit) {
     let line = maskAnywhere(raw, hit);
     const triple = line.match(new RegExp(`${NAME}\\w*\\s*[:=]\\s*\\w?("""|''')`, "i"));
     if (triple && line.split(triple[1]).length === 2) { tripleQ = triple[1]; hit("multiline-value", ">=32B"); return line.slice(0, line.indexOf(triple[1])) + "<MASKED:multiline>"; }
+    line = line.replace(NUMERIC_SECRET_RE, (m, a, key, sep, v) => POLICY_KEY_RE.test(key) ? m : (hit("hardcoded-number", classify(v)), a + key + sep + tag(v)));
     const bare = line.replace(LITERAL_RE, m => NAME_RE.test(m) && m.length < 40 ? m : m[0].repeat(2));
     const crypto = CRYPTO_CALL_RE.test(bare) || callDepth > 0;
     const named = NAME_RE.test(bare);
@@ -213,7 +242,9 @@ function maskText(file, text) {
     if (PEM_BEGIN.test(l)) { onHit(i, "private-key", ">=32B"); pem.add(i); inPem = !PEM_END.test(l); }
   });
   const isEnv = ENV_FILE_RE.test(file), isConfig = isEnv || CONFIG_FILE_RE.test(file);
-  const input = maskCollections(src.map((l, i) => pem.has(i) ? l.match(/^\s*/)[0] : l).join("\n"), file, isConfig, isEnv, onHit).split("\n");
+  let body = src.map((l, i) => pem.has(i) ? l.match(/^\s*/)[0] : l).join("\n");
+  if (/\.(?:xml|config)$/i.test(file)) body = maskXml(body, onHit);
+  const input = maskCollections(body, file, isConfig, isEnv, onHit).split("\n");
   const out = isConfig ? maskConfig(input, isEnv, onHit) : maskCode(input, onHit);
   pem.forEach(i => { out[i] = src[i].match(/^\s*/)[0] + "<PRIVATE KEY>"; });
   return { masked: out, hits };

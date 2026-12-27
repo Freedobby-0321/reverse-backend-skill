@@ -255,6 +255,16 @@ console.log("\nsecrets.js — values never printed, logic stays readable:");
   check("numeric password is masked, other numbers are not", view("a.json", '{"password": 12345678, "port": 54321}') === '{"password": <MASKED:<32B>, "port": 54321}');
   check("short numeric secrets are masked", !view(".env", "PASSWORD=1234").includes("1234") && !view("a.yml", "pin_token: 0000").includes("0000") && !view("a.json", '{"password":"1234"}').includes("1234"));
   check("policy numbers and plain settings stay readable", ["password_min_length: 8", "token_ttl: 3600"].every(t => view("a.yml", t) === t) && view(".env", "PORT=3000") === "PORT=3000" && view("a.yml", "- name: PORT\n  value: 80").includes("80"));
+  const N = "90210";
+  const numeric = { "js": ["a.js", "const password = 90210;"], "python typed": ["a.py", "DB_PASSWORD: int = 90210"], "comparison": ["a.js", "if (password === 90210) ok()"], "object key": ["a.js", "const o = { password: 90210 }"] };
+  for (const [k, [f, t]] of Object.entries(numeric)) check("numeric secret in code: " + k, !view(f, t).includes(N));
+  check("policy numbers in code stay readable", ["const TOKEN_TTL = 90210;", "const passwordMinLength = 1234;", "const RESET_TOKEN_MS = 30 * 60 * 1000;"].every(t => view("a.js", t) === t));
+  const xml = { "body on its own line": "<password>\n  90210x\n</password>", "CDATA": "<password><![CDATA[90210]]></password>", "nested value": '<property name="password">\n <value>90210</value>\n</property>', "split attributes": '<property name="password"\n value="90210"/>' };
+  for (const [k, t] of Object.entries(xml)) {
+    const o = view("a.xml", t + "\n<user>bob</user>");
+    check("xml secret: " + k, !o.includes(N) && o.endsWith("<user>bob</user>") && o.split("\n").length === t.split("\n").length + 1);
+  }
+  check("xml key names stay readable", view("a.xml", '<add key="ApiKey" value="90210"/>') === '<add key="ApiKey" value="<MASKED:<32B>"/>');
   const j = view("a.json", '{\n "tokens": [\n  "LEAK1"\n ],\n "name": "bob",\n "port": 5432\n}').split("\n");
   check("masking a collection stops at its bracket and keeps line numbers", j.length === 7 && j[4] === ' "name": "bob",' && j[5] === ' "port": 5432');
   check("placeholder also shows key size", view("a.yml", "secret: change-me-" + "x".repeat(30)).includes("<MASKED:placeholder,>=32B>"));

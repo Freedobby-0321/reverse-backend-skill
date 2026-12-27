@@ -85,7 +85,7 @@ function maskValue(v, hit, kind, key = "") {
 function maskCollections(text, file, isConfig, isEnv, onHit) {
   const open = isConfig || /\.py$/.test(file) ? "[[{(]" : "[[{]";
   const start = isConfig
-    ? new RegExp(`(["']?)([\\w./-]+)\\1\\s*[:=]\\s*(?=${open})`, "g")
+    ? new RegExp(`(["']?)([\\w./-]+)\\1\\s*[:=]\\s*(?:[&!]\\S+\\s+)*(?=${open})`, "g")
     : new RegExp(`(["']?)(\\w*${NAME}\\w*)\\1\\]?\\s*(?::[\\w<>\\[\\]|. ]{1,40})?[:=]\\s*(?:new\\s+[\\w<>\\[\\]]+\\s*\\(?|\\w+\\()?(?=${open}|\\w+\\.(?:of|asList)\\()`, "gi");
   const token = /\$\{[^}\n]*\}|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|[[\]{}()]|[^\s,[\]{}()"'`$][^\n,[\]{}()"'`]*|[\s\S]/g;
   let out = "", pos = 0, m;
@@ -144,12 +144,17 @@ function maskXml(text, onHit) {
   return out + text.slice(pos);
 }
 
-function maskConfig(lines, isEnv, onHit) {
+function maskConfig(lines, file, isEnv, onHit) {
+  const isYaml = /\.ya?ml$/i.test(file), isProps = /\.properties$/i.test(file);
+  const indentContinues = isYaml || /\.(?:ini|cfg|conf)$|\.pypirc$/i.test(file);   // a deeper line continues the value
+  const slashContinues = v => (isProps ? /(?:^|[^\\])(?:\\\\)*\\\s*$/ : /(?:^|[^\\\s])(?:\\\\)*\\$/).test(v);   // "x \\" in shell ends the value
+  let slash = false;
   let block = null;   // {indent}: inside a YAML block scalar / nested map under a secret key
   let quote = null;   // inside a multi-line quoted value
   let named = false;  // after "name: DB_PASSWORD" (Kubernetes, compose) or variable "db_password" { (Terraform)
   return lines.map((raw, i) => {
     const hit = (k, c) => onHit(i, k, c);
+    if (slash) { slash = slashContinues(raw); return raw.match(/^\s*/)[0] + "<MASKED:continued>"; }
     if (quote) { if (raw.includes(quote)) quote = null; return "<MASKED:continued>"; }
     const indent = raw.match(/^\s*/)[0].length;
     if (block) {
@@ -164,9 +169,10 @@ function maskConfig(lines, isEnv, onHit) {
       block = null;
     }
     let line = maskAnywhere(raw, hit);
-    const decl = line.match(/^\s*(?:- |[{,]\s*)?["']?(?:name|key)["']?\s*[:=]\s*["']?([\w.-]+)["']?\s*,?\s*$|^\s*variable\s+"([^"]+)"/i);
-    if (decl) named = CONFIG_KEY_RE.test(decl[1] || decl[2]) && !NOT_SECRET_KEY_RE.test(decl[1] || decl[2]);
-    const val = named && line.match(/^(\s*["']?(?:value|default)["']?\s*[:=]\s*)(\S.*)$/i);
+    const decl = line.match(/^\s*(?:- |[{,]\s*)?["']?(?:name|key)["']?\s*[:=]\s*["']?([\w.-]+)["']?\s*,?\s*$|^\s*variable\s+"([^"]+)"|^\s*\?\s+["']?([\w.-]+)["']?\s*$/i);
+    const declared = decl && (decl[1] || decl[2] || decl[3]);
+    if (declared) named = CONFIG_KEY_RE.test(declared) && !NOT_SECRET_KEY_RE.test(declared);
+    const val = named && line.match(/^(\s*(?:["']?(?:value|default)["']?\s*[:=]|:)\s*)(\S.*)$/i);
     if (val) { named = false; return val[1] + maskValue(val[2], hit, "named-value"); }
     line = line.replace(/(\bname["']?\s*:\s*["']?([\w.-]+)["']?\s*,\s*["']?value["']?\s*:\s*)("[^"]*"|'[^']*'|[^,}\s]+)/gi, (m, a, n, v) => CONFIG_KEY_RE.test(n) ? a + maskValue(v, hit, "named-value") : m);
     // XML: <password>x</password>, name="password" value="x", password="x"
@@ -183,11 +189,18 @@ function maskConfig(lines, isEnv, onHit) {
     const kv = line.match(/^(\s*(?:#\s*)?(?:- )?(?:export\s+|ENV\s+|ARG\s+|set\s+)?["']?)([\w.\/:@-]*[\w])(["']?\s*(?:[:=]|\s(?=\S))\s*)(.*)$/i);
     if (kv) {
       const [, a, k, sep, v] = kv;
-      const assigned = /[:=]/.test(sep) || /\b(?:ENV|ARG)\s+["']?$/i.test(a);
+      const assigned = /[:=]/.test(sep) || isProps || /\b(?:ENV|ARG)\s+["']?$/i.test(a);
       if (assigned && (isEnv || (CONFIG_KEY_RE.test(k) && !NOT_SECRET_KEY_RE.test(k)))) {
-        if (/^\s*$|^[|>][-+\d]*\s*(?:#.*)?$/.test(v)) { if (!isEnv) block = { indent, scalar: /^[|>]/.test(v) }; return a + k + sep + v; }
+        const col = a.replace(/["']$/, "").length;   // "- password: x" starts at the key, not at the dash
+        const node = isYaml ? v.match(/^((?:[&!]\S*\s*)*)([\s\S]*)$/) : [v, "", v];   // YAML anchor and tag
+        if (/^\s*(?:#.*)?$|^[|>][-+\d]*\s*(?:#.*)?$/.test(node[2])) {
+          if (!isEnv) block = { indent: col, scalar: /^[|>]/.test(node[2]) };
+          return a + k + sep + (node[1] && !block?.scalar ? maskValue(v, hit, "config-value", k) : v);
+        }
         const open = v.match(/^\s*(["'])/);
         if (open && v.indexOf(open[1], v.indexOf(open[1]) + 1) < 0) { quote = open[1]; hit("multiline-value", ">=32B"); return a + k + sep + "<MASKED:multiline>"; }
+        slash = !isEnv && slashContinues(raw);
+        if (indentContinues && !slash && !/^[[{"']/.test(node[2])) block = { indent: col, scalar: true };
         if (!/<MASKED|-KEY>/.test(v) && !/^[[{]/.test(v)) return a + k + sep + maskValue(v, hit, isEnv ? "env-value" : "config-value", k);
       }
     } else if (isEnv && raw.trim() && !raw.trim().startsWith("#")) { hit("env-continuation", "<32B"); return "<MASKED:continued>"; }
@@ -278,7 +291,7 @@ function maskText(file, text) {
   if (/\.(?:xml|config)$/i.test(file)) body = maskXml(body, onHit);
   if (!isEnv && !/\.(?:ya?ml|json|xml|properties)$/i.test(file)) body = maskSpans(body, onHit);
   const input = maskCollections(body, file, isConfig, isEnv, onHit).split("\n");
-  const out = isConfig ? maskConfig(input, isEnv, onHit) : maskCode(input, onHit);
+  const out = isConfig ? maskConfig(input, file, isEnv, onHit) : maskCode(input, onHit);
   pem.forEach(i => { out[i] = src[i].match(/^\s*/)[0] + "<PRIVATE KEY>"; });
   return { masked: out, hits };
 }

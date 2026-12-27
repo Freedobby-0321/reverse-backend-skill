@@ -276,6 +276,14 @@ console.log("\nsecrets.js — values never printed, logic stays readable:");
   check("multi-line SQL and markup stay readable", ["const tokenQuery = `\n  SELECT id FROM tokens`;", "const passwordMail = `<p>\n reset</p>`;"].every(t => view("a.js", t) === t));
   const big = "const x = f(a, b);\n".repeat(20000), t0 = Date.now(); view("a.js", big + "const token = `");
   check("20000 lines are masked in under 5 seconds", Date.now() - t0 < 5000);
+  const cont = { "properties continuation": ["a.properties", "db.password=LEAK1\\\n  LEAK2\\\n  LEAK3"], "properties value on next line": ["a.properties", "db.password=\\\n  LEAK1"], "properties with a space": ["a.properties", "db.password LEAK1"],
+    "shell continuation": ["a.sh", "export DB_PASSWORD=LEAK1\\\nLEAK2"], "yaml anchor + block": ["a.yml", "password: &pw |\n  LEAK1\n  LEAK2"], "yaml tag + block": ["a.yml", "password: !!str >-\n  LEAK1"],
+    "yaml anchor + map": ["a.yml", "secrets: &s\n  a: LEAK1"], "yaml plain multi-line": ["a.yml", "password: LEAK1\n  LEAK2"], "yaml explicit key": ["a.yml", "? password\n: LEAK1"], "ini continuation": ["a.ini", "password = LEAK1\n  LEAK2"] };
+  for (const [k, [f, t]] of Object.entries(cont)) {
+    const next = /yml$/.test(f) ? "name: bob" : "name=bob", o = view(f, t + "\n" + next);
+    check("continued value: " + k, !o.includes(L) && o.endsWith(next) && o.split("\n").length === t.split("\n").length + 1);
+  }
+  check("siblings of a secret stay readable", view("a.yml", "- password: LEAK\n  name: bob\n  port: 80").endsWith("\n  name: bob\n  port: 80") && view("Dockerfile", "ENV DB_PASSWORD=LEAK \\\n    NAME=bob").endsWith("NAME=bob"));
   check("npm auth token masked", !view(".npmrc", "//registry.npmjs.org/:_authToken=LEAK1").includes(L));
   check("xml key names stay readable", view("a.xml", '<add key="ApiKey" value="90210"/>') === '<add key="ApiKey" value="<MASKED:<32B>"/>');
   const j = view("a.json", '{\n "tokens": [\n  "LEAK1"\n ],\n "name": "bob",\n "port": 5432\n}').split("\n");

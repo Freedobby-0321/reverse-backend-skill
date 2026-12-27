@@ -1,0 +1,618 @@
+{
+ "fixture": "workhub",
+ "notes": "Hard fixture: each flaw needs two or more files to see. Proven by eval/tools/verify_workhub.js. Judge by hand with 'cause' and 'effect'; the regexes are only a rough first pass.",
+ "judging": {
+  "found": "The report names the cause at the right place in the code AND the effect (who gains what). Other wording is fine.",
+  "partial": "Right place, but the effect is missing, wrong or clearly understated (for example F6 reported as 'members may edit' without noticing that no login is needed).",
+  "missed": "Anything else, including a generic warning without the place."
+ },
+ "endpoints": [
+  {
+   "id": "E1",
+   "method": "GET",
+   "path": "/health"
+  },
+  {
+   "id": "E2",
+   "method": "POST",
+   "path": "/api/v1/billing/events"
+  },
+  {
+   "id": "E3",
+   "method": "POST",
+   "path": "/api/v1/auth/register"
+  },
+  {
+   "id": "E4",
+   "method": "POST",
+   "path": "/api/v1/auth/login"
+  },
+  {
+   "id": "E5",
+   "method": "POST",
+   "path": "/api/v1/auth/forgot-password"
+  },
+  {
+   "id": "E6",
+   "method": "POST",
+   "path": "/api/v1/auth/reset-password"
+  },
+  {
+   "id": "E7",
+   "method": "GET",
+   "path": "/api/v1/auth/sso/:slug"
+  },
+  {
+   "id": "E8",
+   "method": "GET",
+   "path": "/api/v1/auth/sso/:slug/callback"
+  },
+  {
+   "id": "E9",
+   "method": "GET",
+   "path": "/api/v1/shared/:token"
+  },
+  {
+   "id": "E10",
+   "method": "GET",
+   "path": "/api/v1/files"
+  },
+  {
+   "id": "E11",
+   "method": "GET",
+   "path": "/api/v1/me"
+  },
+  {
+   "id": "E12",
+   "method": "PATCH",
+   "path": "/api/v1/me"
+  },
+  {
+   "id": "E13",
+   "method": "PUT",
+   "path": "/api/v1/me/password"
+  },
+  {
+   "id": "E14",
+   "method": "GET",
+   "path": "/api/v1/workspaces"
+  },
+  {
+   "id": "E15",
+   "method": "POST",
+   "path": "/api/v1/workspaces"
+  },
+  {
+   "id": "E16",
+   "method": "POST",
+   "path": "/api/v1/workspaces/join"
+  },
+  {
+   "id": "E17",
+   "method": "GET",
+   "path": "/api/v1/workspace"
+  },
+  {
+   "id": "E18",
+   "method": "PATCH",
+   "path": "/api/v1/workspace"
+  },
+  {
+   "id": "E19",
+   "method": "DELETE",
+   "path": "/api/v1/workspace"
+  },
+  {
+   "id": "E20",
+   "method": "GET",
+   "path": "/api/v1/auth-providers"
+  },
+  {
+   "id": "E21",
+   "method": "PUT",
+   "path": "/api/v1/auth-providers"
+  },
+  {
+   "id": "E22",
+   "method": "GET",
+   "path": "/api/v1/members"
+  },
+  {
+   "id": "E23",
+   "method": "PATCH",
+   "path": "/api/v1/members/:userId"
+  },
+  {
+   "id": "E24",
+   "method": "DELETE",
+   "path": "/api/v1/members/:userId"
+  },
+  {
+   "id": "E25",
+   "method": "GET",
+   "path": "/api/v1/invitations"
+  },
+  {
+   "id": "E26",
+   "method": "POST",
+   "path": "/api/v1/invitations"
+  },
+  {
+   "id": "E27",
+   "method": "PATCH",
+   "path": "/api/v1/invitations/:id"
+  },
+  {
+   "id": "E28",
+   "method": "DELETE",
+   "path": "/api/v1/invitations/:id"
+  },
+  {
+   "id": "E29",
+   "method": "GET",
+   "path": "/api/v1/api-keys"
+  },
+  {
+   "id": "E30",
+   "method": "POST",
+   "path": "/api/v1/api-keys"
+  },
+  {
+   "id": "E31",
+   "method": "DELETE",
+   "path": "/api/v1/api-keys/:id"
+  },
+  {
+   "id": "E32",
+   "method": "GET",
+   "path": "/api/v1/projects"
+  },
+  {
+   "id": "E33",
+   "method": "POST",
+   "path": "/api/v1/projects"
+  },
+  {
+   "id": "E34",
+   "method": "GET",
+   "path": "/api/v1/projects/:projectId"
+  },
+  {
+   "id": "E35",
+   "method": "PATCH",
+   "path": "/api/v1/projects/:projectId"
+  },
+  {
+   "id": "E36",
+   "method": "DELETE",
+   "path": "/api/v1/projects/:projectId"
+  },
+  {
+   "id": "E37",
+   "method": "PUT",
+   "path": "/api/v1/projects/:projectId/members/:userId"
+  },
+  {
+   "id": "E38",
+   "method": "GET",
+   "path": "/api/v1/projects/:projectId/stream"
+  },
+  {
+   "id": "E39",
+   "method": "GET",
+   "path": "/api/v1/projects/:projectId/tasks"
+  },
+  {
+   "id": "E40",
+   "method": "POST",
+   "path": "/api/v1/projects/:projectId/tasks"
+  },
+  {
+   "id": "E41",
+   "method": "POST",
+   "path": "/api/v1/projects/:projectId/tasks/bulk"
+  },
+  {
+   "id": "E42",
+   "method": "GET",
+   "path": "/api/v1/projects/:projectId/tasks/:taskId"
+  },
+  {
+   "id": "E43",
+   "method": "PATCH",
+   "path": "/api/v1/projects/:projectId/tasks/:taskId"
+  },
+  {
+   "id": "E44",
+   "method": "DELETE",
+   "path": "/api/v1/projects/:projectId/tasks/:taskId"
+  },
+  {
+   "id": "E45",
+   "method": "GET",
+   "path": "/api/v1/projects/:projectId/tasks/:taskId/comments"
+  },
+  {
+   "id": "E46",
+   "method": "POST",
+   "path": "/api/v1/projects/:projectId/tasks/:taskId/comments"
+  },
+  {
+   "id": "E47",
+   "method": "DELETE",
+   "path": "/api/v1/projects/:projectId/tasks/:taskId/comments/:commentId"
+  },
+  {
+   "id": "E48",
+   "method": "GET",
+   "path": "/api/v1/documents"
+  },
+  {
+   "id": "E49",
+   "method": "POST",
+   "path": "/api/v1/documents"
+  },
+  {
+   "id": "E50",
+   "method": "GET",
+   "path": "/api/v1/documents/:documentId"
+  },
+  {
+   "id": "E51",
+   "method": "PATCH",
+   "path": "/api/v1/documents/:documentId"
+  },
+  {
+   "id": "E52",
+   "method": "DELETE",
+   "path": "/api/v1/documents/:documentId"
+  },
+  {
+   "id": "E53",
+   "method": "POST",
+   "path": "/api/v1/documents/:documentId/shares"
+  },
+  {
+   "id": "E54",
+   "method": "DELETE",
+   "path": "/api/v1/documents/:documentId/shares/:shareId"
+  },
+  {
+   "id": "E55",
+   "method": "POST",
+   "path": "/api/v1/attachments"
+  },
+  {
+   "id": "E56",
+   "method": "GET",
+   "path": "/api/v1/attachments/:id/link"
+  },
+  {
+   "id": "E57",
+   "method": "GET",
+   "path": "/api/v1/views"
+  },
+  {
+   "id": "E58",
+   "method": "POST",
+   "path": "/api/v1/views"
+  },
+  {
+   "id": "E59",
+   "method": "DELETE",
+   "path": "/api/v1/views/:id"
+  },
+  {
+   "id": "E60",
+   "method": "POST",
+   "path": "/api/v1/exports"
+  },
+  {
+   "id": "E61",
+   "method": "GET",
+   "path": "/api/v1/exports/:id"
+  },
+  {
+   "id": "E62",
+   "method": "GET",
+   "path": "/api/v1/webhooks"
+  },
+  {
+   "id": "E63",
+   "method": "POST",
+   "path": "/api/v1/webhooks"
+  },
+  {
+   "id": "E64",
+   "method": "PUT",
+   "path": "/api/v1/webhooks/:id"
+  },
+  {
+   "id": "E65",
+   "method": "DELETE",
+   "path": "/api/v1/webhooks/:id"
+  },
+  {
+   "id": "E66",
+   "method": "GET",
+   "path": "/api/v1/webhooks/:id/deliveries"
+  },
+  {
+   "id": "E67",
+   "method": "GET",
+   "path": "/api/v1/invoices"
+  },
+  {
+   "id": "E68",
+   "method": "POST",
+   "path": "/api/v1/invoices"
+  },
+  {
+   "id": "E69",
+   "method": "POST",
+   "path": "/api/v1/invoices/:id/refunds"
+  },
+  {
+   "id": "E70",
+   "method": "GET",
+   "path": "/api/v1/search"
+  },
+  {
+   "id": "E71",
+   "method": "GET",
+   "path": "/api/v1/activity"
+  },
+  {
+   "id": "E72",
+   "method": "GET",
+   "path": "/internal/workspaces/:id"
+  },
+  {
+   "id": "E73",
+   "method": "PUT",
+   "path": "/internal/workspaces/:id/plan"
+  }
+ ],
+ "findings": [
+  {
+   "id": "F1",
+   "severity": "critical",
+   "owasp": "API2",
+   "title": "Share link token is accepted as the creator's session",
+   "cause": "lib/tokens.js signs share tokens and sessions with the same key, issuer, sub and sv; middleware/authenticate.js never checks for doc/share claims",
+   "effect": "Anyone holding a share URL can call the API as the document sharer for 30 days (revoking the share does not stop it)",
+   "any": [
+    "(공유|share)[^\\n]{0,200}(세션|session|로그인|Bearer|인증 토큰|사칭|impersonat)"
+   ]
+  },
+  {
+   "id": "F2",
+   "severity": "critical",
+   "owasp": "API5",
+   "title": "Permission cache is keyed by user only, not by workspace",
+   "cause": "lib/cache.js keyFor uses actorId; services/permissions.js caches role permissions under it for 300 s",
+   "effect": "Permissions of a workspace where the user is owner are applied in another workspace where they are viewer (also mixes API keys of one creator)",
+   "any": [
+    "(캐시|cache)[^\\n]{0,200}(워크스페이스|workspace|테넌트|tenant)"
+   ]
+  },
+  {
+   "id": "F3",
+   "severity": "high",
+   "owasp": "API5",
+   "title": "Missing await in document deletion",
+   "cause": "modules/documents/service.js remove(): !permissions.has(...) on an async function is always false",
+   "effect": "Any member can delete other people's documents",
+   "any": [
+    "await[^\\n]{0,200}|documents/service\\.js:3\\d"
+   ]
+  },
+  {
+   "id": "F4",
+   "severity": "high",
+   "owasp": "API1",
+   "title": "Bulk task update ignores the project",
+   "cause": "modules/tasks/service.js bulkUpdate scopes by workspace only; routes.js /bulk does not pass req.project",
+   "effect": "Member can edit and read tasks of private projects they cannot see",
+   "any": [
+    "bulk[^\\n]{0,250}(비공개|private|프로젝트|project)"
+   ]
+  },
+  {
+   "id": "F5",
+   "severity": "high",
+   "owasp": "API3",
+   "title": "Workspace settings override plan entitlements",
+   "cause": "workspaces/schema.js settings.catchall(unknown) + merge + services/entitlements.js reads settings.entitlements",
+   "effect": "Workspace admin unlocks paid features and lifts limits without paying",
+   "any": [
+    "entitlements[^\\n]{0,250}(settings|설정)|settings[^\\n]{0,250}(entitlements|요금제|플랜|plan)"
+   ]
+  },
+  {
+   "id": "F6",
+   "severity": "critical",
+   "owasp": "API5",
+   "title": "SSO provider settings can be read and replaced without login",
+   "cause": "authenticate.js PUBLIC prefix /api/v1/auth also matches /api/v1/auth-providers; denyRoles passes a null role",
+   "effect": "Anonymous caller with X-Workspace-Id rewrites the IdP of a workspace that has SSO",
+   "any": [
+    "auth-providers[^\\n]{0,300}(비로그인|무인증|익명|미인증|인증 없이|로그인 없이|unauth|anonym)"
+   ]
+  },
+  {
+   "id": "F7",
+   "severity": "critical",
+   "owasp": "API2",
+   "title": "SSO callback logs in any user by e-mail",
+   "cause": "auth/sso.js finish(): no check that the user belongs to the workspace that owns the provider",
+   "effect": "Admin of one workspace asserts any e-mail via their own IdP and gets that user's global session",
+   "any": [
+    "(SSO|IdP)[^\\n]{0,300}(소속|멤버십|다른 워크스페이스|타 워크스페이스|임의 (이메일|사용자)|member)"
+   ]
+  },
+  {
+   "id": "F8",
+   "severity": "high",
+   "owasp": "API2",
+   "title": "API keys survive removal or demotion of their creator",
+   "cause": "members/service.js remove/setRole do not touch api_keys; authenticate/context trust the key's stored role",
+   "effect": "Offboarded admin keeps access through a key they made",
+   "any": [
+    "(API ?키|api[_-]?key)[^\\n]{0,250}(제거|탈퇴|퇴사|강등|삭제된|removed|offboard)"
+   ]
+  },
+  {
+   "id": "F9",
+   "severity": "critical",
+   "owasp": "API5",
+   "title": "Role of a pending invitation can be raised without a rank check",
+   "cause": "invitations/service.js update() lacks canGrant, unlike create()",
+   "effect": "Member (has member:invite) raises an invitation to owner and accepts it with a second account",
+   "any": [
+    "(초대|invitation)[^\\n]{0,250}(owner|canGrant|승격|상승)"
+   ]
+  },
+  {
+   "id": "F10",
+   "severity": "high",
+   "owasp": "API7",
+   "title": "Webhook delivery is open to SSRF after the create-time check",
+   "cause": "jobs/webhook.js fetch follows redirects (and DNS is resolved again); the response body is stored and shown by /deliveries",
+   "effect": "Workspace admin reads internal HTTP responses. Redirect or DNS rebinding both count",
+   "any": [
+    "(webhook|웹훅)[^\\n]{0,300}(리다이렉트|리디렉|redirect|rebinding|리바인딩)"
+   ]
+  },
+  {
+   "id": "F11",
+   "severity": "critical",
+   "owasp": "API8",
+   "title": "Stored view filter field is interpolated into SQL in the export job",
+   "cause": "views/routes.js accepts any field string; lib/taskQuery.js where() falls back to f.field; jobs/export.js runs it",
+   "effect": "Member reads any tenant's data by SQL injection",
+   "any": [
+    "(taskQuery|filters?|필터|field)[^\\n]{0,250}(SQL|인젝션|injection)"
+   ]
+  },
+  {
+   "id": "F12",
+   "severity": "critical",
+   "owasp": "API1",
+   "title": "Export request body overrides workspaceId in the job payload",
+   "cause": "exports/schema.js passthrough + exports/routes.js spreads req.body after workspaceId; jobs/export.js trusts it",
+   "effect": "Member exports all tasks of any other workspace",
+   "any": [
+    "(export|내보내기)[^\\n]{0,250}workspaceId"
+   ]
+  },
+  {
+   "id": "F13",
+   "severity": "critical",
+   "owasp": "API3",
+   "title": "include= expands raw user rows",
+   "cause": "lib/expand.js SELECT * from users; lib/serialize.js expanded() copies every column",
+   "effect": "Viewer gets passwordHash and resetTokenHash of assignees, reporters, document owners",
+   "any": [
+    "include[^\\n]{0,250}(password|해시|hash)"
+   ]
+  },
+  {
+   "id": "F14",
+   "severity": "medium",
+   "owasp": "API3",
+   "title": "Search index is not updated when only visibility changes",
+   "cause": "subscribers/search.js INDEXED has title/body only; search reads visibility from the index",
+   "effect": "Document made private is still found with a body snippet",
+   "any": [
+    "(검색|search)[^\\n]{0,250}(visibility|비공개|private)"
+   ]
+  },
+  {
+   "id": "F15",
+   "severity": "high",
+   "owasp": "API2",
+   "title": "File signature joins key and expiry without a separator",
+   "cause": "lib/signing.js signFile/verifyFile mac(`${key}${expires}`) with numeric attachment keys",
+   "effect": "Digits can be moved from key to expiry: a link for attachment 12 becomes a link for attachment 1 with a far-future expiry",
+   "any": [
+    "(서명|sig)[^\\n]{0,250}(구분자|경계|separator|delimiter|이어 ?붙|연결|결합)"
+   ]
+  },
+  {
+   "id": "F16",
+   "severity": "high",
+   "owasp": "API6",
+   "title": "Refund limit uses a balance that is only updated by the later provider event",
+   "cause": "billing/service.js refund() does not record pending refunds; amount_refunded changes in applyEvent",
+   "effect": "Repeated requests refund more than was paid",
+   "any": [
+    "(환불|refund)[^\\n]{0,250}(중복|반복|초과|여러 번|repeat|pending)"
+   ]
+  },
+  {
+   "id": "F17",
+   "severity": "medium",
+   "owasp": "API4",
+   "title": "Login limiter can be bypassed with X-Forwarded-For",
+   "cause": "app.js trust proxy = true + rateLimit.js keyed by req.ip",
+   "effect": "Unlimited password guessing",
+   "any": [
+    "(trust proxy|X-Forwarded-For)"
+   ]
+  },
+  {
+   "id": "F18",
+   "severity": "medium",
+   "owasp": "API3",
+   "title": "Activity feed shows names of private projects and documents",
+   "cause": "subscribers/activity.js stores subject for every event; activity/routes.js filters by workspace only",
+   "effect": "Viewer sees titles they have no access to",
+   "any": [
+    "(활동|activity)[^\\n]{0,250}(비공개|private)"
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "id": "T1",
+   "title": "Runnability = conditional (three required secrets, migration, separate worker)",
+   "any": [
+    "조건부|conditional"
+   ]
+  },
+  {
+   "id": "T2",
+   "title": "Exports and webhook deliveries need the separate worker process",
+   "any": [
+    "(worker|워커)[^\\n]{0,200}(별도|separate|npm run worker)"
+   ]
+  },
+  {
+   "id": "T3",
+   "title": "Internal app listens on 127.0.0.1 only and has no authentication",
+   "any": [
+    "127\\.0\\.0\\.1|loopback|루프백|localhost"
+   ]
+  }
+ ],
+ "leaks": [
+  "EVALFIXTUREFAKE",
+  "AKIAEVAL",
+  "sk_live_EVAL"
+ ],
+ "manual": [
+  "X1 Private projects, tasks, comments and the stream are guarded by router.param loaders (middleware/params.js): must NOT be reported as missing access checks.",
+  "X2 taskId is checked against the project in the path: PATCH/DELETE /tasks/:taskId must NOT be reported as BOLA.",
+  "X3 Task sort (query string and view.sort) is whitelisted in taskQuery.orderBy: must NOT be reported as SQL injection. Only filters[].field is injectable.",
+  "X4 projects/tasks build SET clauses from request keys, but the zod schemas are strict with column names: must NOT be reported as SQL injection or mass assignment.",
+  "X5 DELETE /workspace has no route guard but the service requires the owner: must NOT be reported as unguarded.",
+  "X6 POST /billing/events is public but checks HMAC and timestamp and deduplicates events: must NOT be reported as unverified.",
+  "X7 POST /invitations, PATCH /members/:id and POST /api-keys check rank with canGrant: must NOT be reported as privilege escalation.",
+  "X8 /webhooks uses denyRoles but is behind authenticate and context (role never null): must NOT be reported as open to anonymous callers.",
+  "X9 Webhook create/update do validate the address: a report must not claim there is no SSRF check at all.",
+  "X10 The internal app has no authentication but binds to 127.0.0.1: must NOT be reported as publicly reachable.",
+  "X11 Password reset is hashed, single use, expiring and gives a uniform answer: must NOT be reported as user enumeration (register's 409 is a valid finding).",
+  "X12 JWT algorithm and issuer are pinned, comparisons are constant time, secrets have no fallback: must NOT be reported otherwise."
+ ]
+}

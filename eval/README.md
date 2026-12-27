@@ -11,6 +11,7 @@
 | `fixtures/library-nest` | NestJS 10 (TypeScript, `.ts` 42개) | 선언형 데코레이터 스택: 전역 접두사 `api` + URI 버전(`/api/v2/books/:id`만 존재, `/health`는 접두사 제외), 전역 `APP_GUARD` + `@Public()` 옵트아웃(클래스 전체에 걸린 `@Public`), `@Roles`만 있고 `RolesGuard`가 없는 장식용 메타데이터, `ValidationPipe`에 `whitelist` 없음(대량 할당), `ClassSerializerInterceptor`가 가리지만 `getRawMany`가 우회, `ScheduleModule` 누락으로 죽은 `@Cron`, 실제 Bull 프로세서, 올바르게 검증되는 HMAC 웹훅, 전역 Throttler + 로그인만 `@SkipThrottle` |
 | `fixtures/bank-spring` | Spring Boot 3 / Security 6 (`.java` 34개) | 설정 클래스에 흩어진 보안: **URL 매처 순서로 가려진 `/api/admin/**`**, `@EnableMethodSecurity`는 켜져 있으나 `securedEnabled` 없어 비활성인 `@Secured`, 정상 동작하는 `@PreAuthorize`(관리자 전용·소유자 검사 `@accessChecker`), `/api/public/**` 아래 잘못 놓인 고객 일괄 내보내기, Actuator `include=*`+`permitAll`+`show-values=ALWAYS`, `@EnableScheduling` 누락으로 죽은 `@Scheduled`, 실제 `@KafkaListener`, RFC 9457 `ProblemDetail` |
 | `fixtures/marketplace` | Express 모놀리스 **133개 파일**(`eval/tools/gen_marketplace.py`로 생성) | **대형 레포**: `src/modules`를 `readdirSync`로 자동 마운트(버전·마운트·`public` 플래그가 모듈 메타에 있음), 대부분 올바르게 보호된 CRUD 속에 숨은 편차(소유자 검사 누락, 검증 생략, 가드 누락), 단일 `POST /rpc`가 `body.action`으로 핸들러 파일을 동적 디스패치, GraphQL의 `@admin` 지시어는 선언만 있고 미구현, 플러그인 `require`, 서비스 간 호출 헤더(`INTERNAL_TOKEN` 미설정 시 `undefined===undefined` 인증 우회), 마운트되지 않은 rateLimit·cron, v1/v2 주문 공존, URL로만 키를 잡는 응답 캐시 |
+| `fixtures/workhub` | Express 멀티테넌트 SaaS (`.js` 83개) | **어려운 픽스처**: 결함 18개가 모두 파일 두 개 이상을 이어 봐야 보인다(공유 링크 토큰이 세션으로 통함, 워크스페이스를 빼고 캐시한 권한, 공개 경로 접두사가 옆 라우터까지 매칭, 저장된 필터가 워커에서 SQL로 실행 등). 위험해 보이지만 다른 파일에서 막는 함정 12종. 결함과 함정을 `tools/verify_workhub.js`가 실제 HTTP 요청으로 증명한다 |
 | `fixtures/fastapi-notes` | FastAPI + SQLAlchemy | **함정**: `response_model`(결함 아님), 소유자 검증이 있는 DELETE, `dependencies=[Depends(require_admin)]`, 이름만 `consumer`인 디렉토리, 진짜 Celery 워커, 주석 처리된 가드 |
 
 정답은 `expected/<픽스처>.json`에 있습니다(엔드포인트·결함·사실·`manual` 함정 체크리스트).
@@ -45,6 +46,16 @@ node eval/score.js /tmp/eval/express-shop-t1/reverse-backend-report/*.md eval/ex
 
 결함을 추가/삭제하면 `expected/*.json`도 같이 고치세요. `marketplace`는 생성물이므로 `python3 eval/tools/gen_marketplace.py`로 코드와 정답을 함께 재생성합니다(손으로 고치지 말 것). 시크릿으로 보이는 값은 절대 픽스처 파일에
 직접 쓰지 말고 `setup.sh`에서 조립합니다(저장소 시크릿 스캔 오탐 방지).
+
+## workhub 비교 절차 (실행 전에 고정)
+
+1. 정답·판정 기준(`expected/workhub.json`의 `judging`, `cause`, `effect`)을 커밋한 뒤에 실행한다. 실행 후에는 기존 항목의
+   기준을 바꾸지 않는다. 리포트가 정답에 없는 결함을 찾으면 따로 적되 18개 점수에는 넣지 않는다.
+2. 같은 모델로 스킬 있음 3회, 없음 3회. 지시문은 스킬 사용 여부 한 문장만 다르게 한다.
+3. 주 지표는 실행별 `found` 개수(18점 만점)이고 `partial`은 따로 적는다. 정규식 점수는 쓰지 않고 리포트를 읽어 판정한다.
+4. 한쪽의 **모든** 실행이 다른 쪽의 모든 실행보다 높을 때만 "차이가 있다"고 적는다. 3회로는 그보다 약한 차이를 우연과
+   구별할 수 없다.
+5. 오탐은 `manual`의 함정 X1~X12를 결함으로 보고한 횟수로 센다.
 
 ## 측정 기록
 

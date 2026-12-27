@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: eval/setup.sh <express-shop|fastapi-notes|clinicdesk-django|library-nest|bank-spring|marketplace> <dest-dir>
+# Usage: eval/setup.sh <express-shop|fastapi-notes|clinicdesk-django|library-nest|bank-spring|marketplace|workhub> <dest-dir>
 # Copies a fixture to <dest-dir>, plants FAKE secrets (assembled at run time so no key-shaped
 # string is ever committed to this repo), and makes it a git repo with the secrets tracked.
 set -euo pipefail
@@ -48,6 +48,9 @@ case "$name" in
     printf 'DATABASE_URL=postgres://market:%s-pw@db:5432/market\nJWT_SECRET=%s-jwt\nINTERNAL_TOKEN=%s-internal\nSTRIPE_WEBHOOK_SECRET=%s\n' "$TAG" "$TAG" "$TAG" "$STRIPE" > "$dest/.env"
     # orphan module: nothing requires it
     printf "module.exports = { accessKeyId: '%s', bucket: 'marketplace-backups' };\n" "$AWS" > "$dest/src/lib/s3legacy.js"
+    ;;
+  workhub)
+    printf 'JWT_SECRET=%s-jwt-0123456789abcdef\nSIGNING_SECRET=%s-sign-0123456789abcdef\nBILLING_EVENT_SECRET=%s\nBILLING_API_URL=https://billing.example.com\nBILLING_API_KEY=%s\nMAIL_API_URL=https://mail.example.com\nMAIL_API_KEY=%s-mail\n' "$TAG" "$TAG" "$STRIPE" "$STRIPE" "$TAG" > "$dest/.env"
     ;;
 esac
 

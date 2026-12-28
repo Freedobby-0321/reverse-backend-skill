@@ -77,11 +77,26 @@ const LI=/^[ \t]*([-*]|\d+\.)[ \t]+/;
 const BLOCK_START=/^\s*(#{1,6}\s|(`{3,}|~{3,})|>|\||---+\s*$)/;
 const liIndent=l=>l.match(/^[ \t]*/)[0].replace(/\t/g,"    ").length;
 const isOrdered=l=>/^\s*\d+\./.test(l);
+const FENCE=/^([ \t]*)(`{3,}|~{3,})\s*([\w+-]*)\s*$/;
+// Fenced code at lines[i], emitted verbatim. An indented fence (inside a list item) loses its own
+// indent from every line, so relative indentation in the code survives. Returns [html, nextIndex].
+function fenceHTML(lines,i){
+  const [,pad,marks,lang]=lines[i].match(FENCE); const buf=[]; i++;
+  const width=liIndent(lines[i-1]);
+  const close=new RegExp("^[ \\t]*"+marks[0]+"{"+marks.length+",}\\s*$");
+  const closes=l=>close.test(l)&&liIndent(l)<=width+3;
+  const strip=new RegExp("^[ \\t]{0,"+pad.length+"}");
+  while(i<lines.length&&!closes(lines[i])){ buf.push(lines[i].replace(strip,"")); i++; }
+  if(i<lines.length) i++; // consume closing fence
+  return [`<pre><code${lang?` class="lang-${lang}"`:""}>${esc(buf.join("\n"))}</code></pre>`, i];
+}
 // Render one list starting at lines[i] whose items sit at `indent`. Deeper-indented list lines
 // nest inside the preceding item; non-list lines right after an item are lazy continuations of
-// it; a blank line only ends the list if no further list line follows. Returns [html, nextIndex].
+// it; indented code fences and paragraphs belong to the item above; a blank line only ends the
+// list if no further list line follows. Returns [html, nextIndex].
 function listHTML(lines,i,indent){
   const ordered=isOrdered(lines[i]); const items=[];
+  const first=ordered?Number(lines[i].match(/\d+/)[0]):1; // a list resumed after other content keeps its number
   while(i<lines.length){
     if(/^\s*$/.test(lines[i])){
       let j=i; while(j<lines.length&&/^\s*$/.test(lines[j])) j++;
@@ -101,28 +116,28 @@ function listHTML(lines,i,indent){
       if(LI.test(lines[j])&&liIndent(lines[j])>indent){
         const [h,n]=listHTML(lines,j,liIndent(lines[j])); nested+=h; i=n; j=n; continue;
       }
+      if(FENCE.test(lines[j])&&liIndent(lines[j])>indent){
+        const [h,n]=fenceHTML(lines,j); nested+=h; i=n; j=n; continue;
+      }
+      if(liIndent(lines[j])>=indent+2&&!LI.test(lines[j])&&!BLOCK_START.test(lines[j])){
+        const buf=[]; while(j<lines.length&&!/^\s*$/.test(lines[j])&&!LI.test(lines[j])&&!BLOCK_START.test(lines[j])){ buf.push(lines[j].trim()); j++; }
+        nested+=`<p>${inline(buf.join(" "))}</p>`; i=j; continue;
+      }
       break;
     }
     items.push(`<li>${box}${inline(it)}${nested}</li>`);
   }
   const tag=ordered?"ol":"ul";
-  return [`<${tag}>${items.join("")}</${tag}>`, i];
+  return [`<${tag}${first!==1?` start="${first}"`:""}>${items.join("")}</${tag}>`, i];
 }
 function blocks(lines){
   const out=[]; let i=0;
   while(i<lines.length){
     const line=lines[i];
     if(/^\s*$/.test(line)){i++;continue;}
-    // fenced code block: ```lang ... ``` — emit verbatim, no inline processing
-    let fm;
-    if((fm=line.match(/^(`{3,}|~{3,})\s*([\w+-]*)\s*$/))){
-      const lang=fm[2]; const buf=[]; i++;
-      const closeRe=new RegExp("^"+(fm[1][0]==="`"?"`":"~")+"{"+fm[1].length+",}\\s*$");
-      while(i<lines.length && !closeRe.test(lines[i])){buf.push(lines[i]);i++;}
-      if(i<lines.length) i++; // consume closing fence
-      const cls = lang ? ` class="lang-${lang}"` : "";
-      out.push(`<pre><code${cls}>${esc(buf.join("\n"))}</code></pre>`);
-      continue;
+    if(FENCE.test(line)){
+      const [html,next]=fenceHTML(lines,i);
+      out.push(html); i=next; continue;
     }
     if(/^\|.*\|/.test(line) && i+1<lines.length && /^\|[\s:|-]+\|/.test(lines[i+1])){
       const rows=[];while(i<lines.length&&/^\|.*\|/.test(lines[i])){rows.push(lines[i]);i++;}
@@ -140,7 +155,7 @@ function blocks(lines){
       out.push(html); i=next; continue;
     }
     const buf=[line];i++;
-    while(i<lines.length&&!/^\s*$/.test(lines[i])&&!/^[#>|-]/.test(lines[i])&&!/^(```|~~~)/.test(lines[i])&&!LI.test(lines[i])){buf.push(lines[i]);i++;}
+    while(i<lines.length&&!/^\s*$/.test(lines[i])&&!/^[#>|-]/.test(lines[i])&&!/^(```|~~~)/.test(lines[i])&&!FENCE.test(lines[i])&&!LI.test(lines[i])){buf.push(lines[i]);i++;}
     out.push(`<p>${inline(buf.join(" "))}</p>`);
   }
   return out.join("\n");
@@ -176,7 +191,8 @@ input[type=checkbox]{margin-right:6px;}
 // even if an escaping bug slips through, injected markup cannot execute.
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 function convert(md, title){
-  const body = blocks(md.split("\n"));
+  // Windows files: a BOM hides the first heading, and a trailing CR breaks headings, rules and tables.
+  const body = blocks(md.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n").split("\n"));
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title||"Report")}</title><style>${CSS}</style></head><body>${body}</body></html>`;
 }
 module.exports = { convert };

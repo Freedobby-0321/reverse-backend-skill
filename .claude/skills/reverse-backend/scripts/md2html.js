@@ -78,15 +78,21 @@ const BLOCK_START=/^\s*(#{1,6}\s|(`{3,}|~{3,})|>|\||---+\s*$)/;
 const liIndent=l=>l.match(/^[ \t]*/)[0].replace(/\t/g,"    ").length;
 const isOrdered=l=>/^\s*\d+\./.test(l);
 const FENCE=/^([ \t]*)(`{3,}|~{3,})\s*([\w+-]*)\s*$/;
+// Remove up to `width` columns of indentation, a tab counting as 4 like in liIndent. A tab that is only
+// partly used up leaves spaces, so tab- and space-indented lines keep their alignment.
+function dedent(line,width){
+  let col=0, k=0;
+  while(col<width&&(line[k]===" "||line[k]==="\t")){ col+=line[k]==="\t"?4:1; k++; }
+  return " ".repeat(Math.max(0,col-width))+line.slice(k);
+}
 // Fenced code at lines[i], emitted verbatim. An indented fence (inside a list item) loses its own
 // indent from every line, so relative indentation in the code survives. Returns [html, nextIndex].
 function fenceHTML(lines,i){
-  const [,pad,marks,lang]=lines[i].match(FENCE); const buf=[]; i++;
+  const [,,marks,lang]=lines[i].match(FENCE); const buf=[]; i++;
   const width=liIndent(lines[i-1]);
   const close=new RegExp("^[ \\t]*"+marks[0]+"{"+marks.length+",}\\s*$");
   const closes=l=>close.test(l)&&liIndent(l)<=width+3;
-  const strip=new RegExp("^[ \\t]{0,"+pad.length+"}");
-  while(i<lines.length&&!closes(lines[i])){ buf.push(lines[i].replace(strip,"")); i++; }
+  while(i<lines.length&&!closes(lines[i])){ buf.push(dedent(lines[i],width)); i++; }
   if(i<lines.length) i++; // consume closing fence
   return [`<pre><code${lang?` class="lang-${lang}"`:""}>${esc(buf.join("\n"))}</code></pre>`, i];
 }
